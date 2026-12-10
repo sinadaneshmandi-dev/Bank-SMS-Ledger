@@ -2,13 +2,9 @@ name: Android build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version, for example 1.0.0 (creates tag v<version>)'
-        required: false
-        default: '1.0.0'
 
 permissions:
   contents: write
@@ -36,14 +32,30 @@ jobs:
           name: bank-sms-ledger-debug
           path: app/build/outputs/apk/debug/*.apk
 
+      - name: Read version
+        id: version
+        run: echo "value=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already released
+        id: check
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.version.outputs.value }}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Copy APK with version name
-        if: github.event_name == 'workflow_dispatch'
-        run: cp app/build/outputs/apk/debug/app-debug.apk "BankSmsLedger-v${{ inputs.version }}.apk"
+        if: github.event_name == 'push' && steps.check.outputs.exists == 'false'
+        run: cp app/build/outputs/apk/debug/app-debug.apk "BankSmsLedger-v${{ steps.version.outputs.value }}.apk"
 
       - name: Create GitHub release
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' && steps.check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ inputs.version }}
-          name: Bank SMS Ledger v${{ inputs.version }}
-          files: BankSmsLedger-v${{ inputs.version }}.apk
+          tag_name: v${{ steps.version.outputs.value }}
+          name: Bank SMS Ledger v${{ steps.version.outputs.value }}
+          files: BankSmsLedger-v${{ steps.version.outputs.value }}.apk
