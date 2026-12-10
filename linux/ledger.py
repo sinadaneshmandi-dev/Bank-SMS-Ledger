@@ -183,9 +183,6 @@ class Ledger:
         self.conn.commit()
 
 
-def account_names(ledger):
-    return ledger.account_names()
-
 
 JALALI_MONTH_DAYS = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29]
 JALALI_DATE = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})")

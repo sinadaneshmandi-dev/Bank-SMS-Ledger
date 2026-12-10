@@ -13,6 +13,7 @@ object AppLog {
     private var logFile: File? = null
 
     fun init(context: Context) {
+        if (logFile != null) return
         val dir = File(context.filesDir, "logs").apply { mkdirs() }
         logFile = File(dir, "app.log")
         rotate(dir)

@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import java.security.MessageDigest
+import java.util.Calendar
 
 /** Converts Persian and Arabic-Indic digits to ASCII digits. */
 fun normalizeDigits(s: String): String = buildString(s.length) {
@@ -21,6 +23,7 @@ fun normalizeDigits(s: String): String = buildString(s.length) {
 /**
  * Turns a bank SMS into a transaction. Keyword based, so it needs tuning for each bank's wording.
  * The account is the bank named in the message ("بانک شهر"), else the default account.
+ * The date is the Jalali date written in the message when there is one, else the given timestamp.
  */
 object SmsParser {
     private val expenseWords = listOf("برداشت", "خرید", "پرداخت", "withdraw", "debit", "purchase")
@@ -29,6 +32,9 @@ object SmsParser {
     private val anyAmount = Regex("""\d[\d,٬]*\d""")
     private val balancePattern = Regex("""(?:موجودی|مانده)\D{0,20}?(\d[\d,٬]*)""")
     private val bankPattern = Regex("""بانک\s+([آ-یA-Za-z]{2,20})""")
+    private val jalaliDate = Regex("""(\d{4})/(\d{1,2})/(\d{1,2})""")
+    private val jalaliMonthDays = intArrayOf(31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29)
+    private val gregorianMonthDays = intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 
     /** Returns the transaction and its dedupe key, or null when the text is not a bank movement. */
     fun parse(body: String, timestamp: Long): Pair<Tx, String>? {
@@ -49,7 +55,7 @@ object SmsParser {
         }
         val tx = Tx(
             id = 0,
-            date = timestamp,
+            date = jalaliToMillis(text) ?: timestamp,
             amount = amount,
             type = type,
             category = "سایر",
@@ -59,7 +65,7 @@ object SmsParser {
             account = detectBank(text) ?: DEFAULT_ACCOUNT,
         )
         AppLog.debug("sms parsed: $type $amount ${tx.account} balance=${tx.balance}")
-        return tx to "sms:$timestamp:${body.hashCode()}"
+        return tx to ("sms:" + sha256(body))
     }
 
     private fun findAmount(text: String): Long? {
@@ -78,11 +84,63 @@ object SmsParser {
     /** Finds the bank named in the SMS, for example "بانک شهر". */
     fun detectBank(text: String): String? =
         bankPattern.find(text)?.groupValues?.get(1)?.let { "بانک $it" }
+
+    /** Reads a Jalali date such as 1405/09/19 and returns it as local midnight in milliseconds, or null. */
+    fun jalaliToMillis(text: String): Long? {
+        val match = jalaliDate.find(text) ?: return null
+        val jy = match.groupValues[1].toInt()
+        val jm = match.groupValues[2].toInt()
+        val jd = match.groupValues[3].toInt()
+        if (jy !in 1300..1600 || jm !in 1..12 || jd !in 1..31) return null
+        val (gy, gm, gd) = jalaliToGregorian(jy, jm, jd) ?: return null
+        return Calendar.getInstance().apply {
+            clear()
+            set(gy, gm - 1, gd)
+        }.timeInMillis
+    }
+
+    /** Same arithmetic as linux/ledger.py, so both apps store the same dates. */
+    private fun jalaliToGregorian(jy: Int, jm: Int, jd: Int): Triple<Int, Int, Int>? {
+        val jy2 = jy - 979
+        var days = 365L * jy2 + (jy2 / 33) * 8L + (jy2 % 33 + 3) / 4
+        days += jalaliMonthDays.take(jm - 1).sum() + (jd - 1)
+        var g = days + 79
+        var gy = 1600L + 400 * (g / 146097)
+        g %= 146097
+        var leap = true
+        if (g >= 36525) {
+            g -= 1
+            gy += 100 * (g / 36524)
+            g %= 36524
+            if (g >= 365) g += 1 else leap = false
+        }
+        gy += 4 * (g / 1461)
+        g %= 1461
+        if (g >= 366) {
+            leap = false
+            g -= 1
+            gy += g / 365
+            g %= 365
+        }
+        var gd = (g + 1).toInt()
+        val monthDays = gregorianMonthDays.copyOf()
+        if (leap) monthDays[1] = 29
+        for (month in monthDays.indices) {
+            if (gd <= monthDays[month]) return Triple(gy.toInt(), month + 1, gd)
+            gd -= monthDays[month]
+        }
+        return null
+    }
+
+    private fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 }
 
 /** Receives incoming SMS and stores the bank ones. */
 class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        AppLog.init(context)
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
         val db = LedgerDb.get(context)

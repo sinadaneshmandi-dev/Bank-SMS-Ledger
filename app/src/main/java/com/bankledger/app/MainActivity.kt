@@ -31,6 +31,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLog.init(this)
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            AppLog.error("crash on ${thread.name}", error)
+            previousHandler?.uncaughtException(thread, error)
+        }
         setContent {
             LedgerTheme { LedgerScreen() }
         }

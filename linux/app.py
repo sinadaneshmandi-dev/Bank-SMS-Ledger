@@ -64,6 +64,10 @@ class App(tk.Tk):
         self._refresh_accounts()
         self.refresh()
 
+    def report_callback_exception(self, exc_type, exc_value, exc_traceback):
+        """Tk calls this for errors inside buttons and menus, so they are logged and shown as well."""
+        report_crash(exc_type, exc_value, exc_traceback)
+
     # ---------- style and layout ----------
 
     def _apply_style(self):
@@ -258,12 +262,12 @@ class App(tk.Tk):
         amount_var = tk.StringVar()
         kind_var = tk.StringVar(value="هزینه")
         names = self.ledger.account_names()
-        account_var = tk.StringVar(value=self.selected_account() or (names[0] if names else DEFAULT_ACCOUNT))
+        account_var = tk.StringVar(value=shape(self.selected_account() or (names[0] if names else DEFAULT_ACCOUNT)))
         category_var = tk.StringVar()
         description_var = tk.StringVar()
 
         fields = [
-            ("حساب", ttk.Combobox(dialog, textvariable=account_var, values=names)),
+            ("حساب", ttk.Combobox(dialog, textvariable=account_var, values=[shape(n) for n in names])),
             ("مبلغ", ttk.Entry(dialog, textvariable=amount_var)),
             ("نوع", ttk.Combobox(dialog, textvariable=kind_var, values=["هزینه", "درآمد"], state="readonly")),
             ("دسته (پیش‌فرض: سایر)", ttk.Entry(dialog, textvariable=category_var)),
@@ -279,7 +283,10 @@ class App(tk.Tk):
                 messagebox.showerror(shape("خطا"), shape("مبلغ معتبر وارد کنید."), parent=dialog)
                 return
             kind = INCOME if kind_var.get() == "درآمد" else EXPENSE
-            account = self.ledger.ensure_account(account_var.get().strip() or DEFAULT_ACCOUNT)
+            raw = account_var.get().strip()
+            # The box shows reshaped names, so map a picked name back to the stored one
+            name = next((n for n in names if raw in (n, shape(n))), raw) or DEFAULT_ACCOUNT
+            account = self.ledger.ensure_account(name)
             self.ledger.insert(
                 Tx(0, date.today().isoformat(), amount, kind, category_var.get().strip() or "سایر",
                    description_var.get().strip(), "دستی", None, account)
@@ -432,14 +439,22 @@ class ChartArea(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent)
         self.app = app
+        self.txs = []
         self.bar = tk.Canvas(self, bg=CARD, highlightthickness=0, height=260)
         self.bar.pack(fill="both", expand=True, padx=8, pady=(8, 4))
+        self.bar.bind("<Configure>", self._redraw)
         self.pie = tk.Canvas(self, bg=CARD, highlightthickness=0, height=260)
         self.pie.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+        self.pie.bind("<Configure>", self._redraw)
 
     def draw(self, txs):
-        self._draw_bars(txs)
-        self._draw_pie(txs)
+        self.txs = txs
+        self._redraw()
+
+    def _redraw(self, _event=None):
+        # Runs again when the canvas gets its real size, since the tab may be hidden at first
+        self._draw_bars(self.txs)
+        self._draw_pie(self.txs)
 
     def _draw_bars(self, txs):
         canvas = self.bar
