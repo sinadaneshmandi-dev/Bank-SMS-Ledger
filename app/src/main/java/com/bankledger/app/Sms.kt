@@ -27,7 +27,8 @@ object SmsParser {
 
     /** Returns the transaction and its dedupe key, or null when the text is not a bank movement. */
     fun parse(body: String, timestamp: Long): Pair<Tx, String>? {
-        val text = normalizeDigits(body)
+        // Banks often write Arabic yeh and kaf (ي, ك), while the keywords use Persian ones (ی, ک)
+        val text = normalizeDigits(body).replace('\u064A', '\u06CC').replace('\u0643', '\u06A9')
         val type = when {
             expenseWords.any { text.contains(it, ignoreCase = true) } -> TxType.EXPENSE
             incomeWords.any { text.contains(it, ignoreCase = true) } -> TxType.INCOME

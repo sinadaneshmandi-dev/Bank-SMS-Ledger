@@ -38,6 +38,7 @@ _DIGIT_MAP = {
     **{0x6F0 + i: str(i) for i in range(10)},
     **{0x660 + i: str(i) for i in range(10)},
 }
+_LETTER_MAP = str.maketrans({0x064A: "\u06cc", 0x0643: "\u06a9"})
 
 
 @dataclass
@@ -117,9 +118,57 @@ class Ledger:
         self.conn.commit()
 
 
+JALALI_MONTH_DAYS = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29]
+JALALI_DATE = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})")
+
+
+def jalali_to_gregorian(jy, jm, jd):
+    """Converts a Jalali (Persian) date to a Gregorian (year, month, day) tuple."""
+    jy2 = jy - 979
+    days = 365 * jy2 + (jy2 // 33) * 8 + (jy2 % 33 + 3) // 4
+    days += sum(JALALI_MONTH_DAYS[: jm - 1]) + (jd - 1)
+    g = days + 79
+    gy = 1600 + 400 * (g // 146097)
+    g %= 146097
+    leap = True
+    if g >= 36525:
+        g -= 1
+        gy += 100 * (g // 36524)
+        g %= 36524
+        if g >= 365:
+            g += 1
+        else:
+            leap = False
+    gy += 4 * (g // 1461)
+    g %= 1461
+    if g >= 366:
+        leap = False
+        g -= 1
+        gy += g // 365
+        g %= 365
+    gd = g + 1
+    for gm, mdays in enumerate([31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31], start=1):
+        if gd <= mdays:
+            return gy, gm, gd
+        gd -= mdays
+
+
+def jalali_text_to_iso(text):
+    """Finds a Jalali date such as 1405/09/19 in the text and returns it as YYYY-MM-DD, or None."""
+    match = JALALI_DATE.search(text)
+    if not match:
+        return None
+    jy, jm, jd = (int(part) for part in match.groups())
+    if not (1300 <= jy <= 1600 and 1 <= jm <= 12 and 1 <= jd <= 31):
+        return None
+    gy, gm, gd = jalali_to_gregorian(jy, jm, jd)
+    return f"{gy:04d}-{gm:02d}-{gd:02d}"
+
+
 def parse_sms(body, day):
     """Turns a bank SMS into a transaction and its dedupe key, or None when it is not a bank movement."""
-    text = normalize_digits(body)
+    # Banks often write Arabic yeh and kaf (ي, ك), while the keywords use Persian ones (ی, ک)
+    text = normalize_digits(body).translate(_LETTER_MAP)
     lower = text.lower()
     if any(word in lower for word in EXPENSE_WORDS):
         kind = EXPENSE
@@ -131,7 +180,8 @@ def parse_sms(body, day):
     if amount is None:
         return None
     key = "sms:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
-    return Tx(0, day, amount, kind, "سایر", body.strip()[:200], "پیامک"), key
+    sms_day = jalali_text_to_iso(text) or day
+    return Tx(0, sms_day, amount, kind, "سایر", body.strip()[:200], "پیامک"), key
 
 
 def find_amount(text):
