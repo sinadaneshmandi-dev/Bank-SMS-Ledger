@@ -239,8 +239,8 @@ def _font_name():
     return "Helvetica"
 
 
-def _shape(text):
-    """Joins Persian letters and reorders the line right to left for the PDF."""
+def shape(text):
+    """Joins Persian letters and reorders the line right to left for display (PDF and Tk widgets)."""
     return get_display(arabic_reshaper.reshape(text))
 
 
@@ -253,7 +253,7 @@ def export_pdf(report, path):
 
     pdf.setFont(font, 16)
     y = height - margin
-    pdf.drawRightString(width - margin, y, _shape(report.title))
+    pdf.drawRightString(width - margin, y, shape(report.title))
     y -= 2 * line_height
 
     pdf.setFont(font, 11)
@@ -262,7 +262,7 @@ def export_pdf(report, path):
             pdf.showPage()
             pdf.setFont(font, 11)
             y = height - margin
-        pdf.drawRightString(width - margin, y, _shape(line))
+        pdf.drawRightString(width - margin, y, shape(line))
         y -= line_height
 
     pdf.save()
