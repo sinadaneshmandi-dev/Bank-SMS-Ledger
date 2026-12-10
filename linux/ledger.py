@@ -33,6 +33,7 @@ EXPENSE_WORDS = ["برداشت", "خرید", "پرداخت", "withdraw", "debit"
 INCOME_WORDS = ["واریز", "دریافت", "deposit", "credit", "received"]
 LABELED_AMOUNT = re.compile(r"(?:مبلغ|amount)\D{0,20}?(\d[\d,٬.]*)", re.IGNORECASE)
 ANY_AMOUNT = re.compile(r"\d[\d,٬]*\d")
+BALANCE = re.compile(r"(?:موجودی|مانده)\D{0,20}?(\d[\d,٬]*)")
 
 _DIGIT_MAP = {
     **{0x6F0 + i: str(i) for i in range(10)},
@@ -50,6 +51,7 @@ class Tx:
     category: str
     description: str
     source: str
+    balance: int | None = None  # account balance printed in the SMS, when there is one
 
 
 @dataclass
@@ -94,21 +96,25 @@ class Ledger:
             "source TEXT NOT NULL, "
             "dedupe_key TEXT UNIQUE)"
         )
+        # Databases created before the balance column existed need it added
+        columns = [row[1] for row in self.conn.execute("PRAGMA table_info(tx)")]
+        if "balance" not in columns:
+            self.conn.execute("ALTER TABLE tx ADD COLUMN balance INTEGER")
         self.conn.commit()
 
     def insert(self, tx, key=None):
         """Stores the transaction. Returns False when a transaction with the same key already exists."""
         cursor = self.conn.execute(
-            "INSERT OR IGNORE INTO tx (day, amount, type, category, description, source, dedupe_key) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.source, key),
+            "INSERT OR IGNORE INTO tx (day, amount, type, category, description, source, dedupe_key, balance) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.source, key, tx.balance),
         )
         self.conn.commit()
         return cursor.rowcount == 1
 
     def all(self):
         rows = self.conn.execute(
-            "SELECT id, day, amount, type, category, description, source "
+            "SELECT id, day, amount, type, category, description, source, balance "
             "FROM tx ORDER BY day DESC, id DESC"
         ).fetchall()
         return [Tx(*row) for row in rows]
@@ -181,7 +187,13 @@ def parse_sms(body, day):
         return None
     key = "sms:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
     sms_day = jalali_text_to_iso(text) or day
-    return Tx(0, sms_day, amount, kind, "سایر", body.strip()[:200], "پیامک"), key
+    return Tx(0, sms_day, amount, kind, "سایر", body.strip()[:200], "پیامک", find_balance(text)), key
+
+
+def find_balance(text):
+    """Returns the account balance printed in the SMS (موجودی or مانده), or None."""
+    match = BALANCE.search(text)
+    return to_amount(match.group(1)) if match else None
 
 
 def find_amount(text):
