@@ -50,10 +50,55 @@ BALANCE_COLOR = "#60a5fa"
 CHART_COLORS = ["#6c8cff", "#34d399", "#f87171", "#fbbf24", "#a78bfa", "#22d3ee", "#fb923c", "#f472b6"]
 
 
+class PersianEntry(tk.Frame):
+    """A single-line input for Persian text.
+
+    Tk's Entry draws text left to right and does not join Persian letters, so typed Persian comes out
+    reversed. This keeps the typed text in logical order and shows shape() of it, which Tk can draw.
+    """
+
+    def __init__(self, parent, width=28):
+        super().__init__(parent, bg=FIELD, highlightthickness=2, highlightbackground=SELECT, highlightcolor=ACCENT)
+        self.buffer = ""
+        self.focused = False
+        self.label = tk.Label(self, bg=FIELD, fg=TEXT, anchor="e", justify="right", width=width)
+        self.label.pack(fill="x", padx=6, pady=6)
+        self.bind("<Key>", self._on_key)
+        self.bind("<FocusIn>", self._on_focus)
+        self.bind("<FocusOut>", self._on_focus)
+        self.label.bind("<Button-1>", lambda _event: self.focus_set())
+        self._render()
+
+    def get(self):
+        return self.buffer
+
+    def _on_focus(self, event):
+        self.focused = event.type == tk.EventType.FocusIn
+        self._render()
+
+    def _on_key(self, event):
+        if event.keysym == "BackSpace":
+            self.buffer = self.buffer[:-1]
+        elif event.state & 0x4 and event.keysym.lower() == "v":
+            try:
+                self.buffer += self.clipboard_get().replace("\n", " ")
+            except tk.TclError:
+                return
+        elif event.char and event.char.isprintable():
+            self.buffer += event.char
+        else:
+            return
+        self._render()
+
+    def _render(self):
+        caret = "|" if self.focused else ""
+        self.label.config(text=shape(self.buffer + caret))
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(shape("حساب‌داری"))
+        self.title("Bank SMS Ledger")
         self.geometry("1180x720")
         self.configure(bg=BG)
         self.ledger = Ledger()
@@ -257,21 +302,22 @@ class App(tk.Tk):
 
     def add_transaction(self):
         dialog = tk.Toplevel(self, bg=BG)
-        dialog.title(shape("تراکنش جدید"))
+        dialog.title("New transaction")
 
         amount_var = tk.StringVar()
         kind_var = tk.StringVar(value="هزینه")
         names = self.ledger.account_names()
         account_var = tk.StringVar(value=shape(self.selected_account() or (names[0] if names else DEFAULT_ACCOUNT)))
-        category_var = tk.StringVar()
-        description_var = tk.StringVar()
+        category_entry = PersianEntry(dialog)
+        description_entry = PersianEntry(dialog)
+        category_entry.after_idle(category_entry.focus_set)
 
         fields = [
             ("حساب", ttk.Combobox(dialog, textvariable=account_var, values=[shape(n) for n in names])),
             ("مبلغ", ttk.Entry(dialog, textvariable=amount_var)),
             ("نوع", ttk.Combobox(dialog, textvariable=kind_var, values=["هزینه", "درآمد"], state="readonly")),
-            ("دسته (پیش‌فرض: سایر)", ttk.Entry(dialog, textvariable=category_var)),
-            ("شرح", ttk.Entry(dialog, textvariable=description_var)),
+            ("دسته (پیش‌فرض: سایر)", category_entry),
+            ("شرح", description_entry),
         ]
         for row, (label, widget) in enumerate(fields):
             ttk.Label(dialog, text=shape(label)).grid(row=row, column=0, sticky="e", padx=8, pady=4)
@@ -288,8 +334,8 @@ class App(tk.Tk):
             name = next((n for n in names if raw in (n, shape(n))), raw) or DEFAULT_ACCOUNT
             account = self.ledger.ensure_account(name)
             self.ledger.insert(
-                Tx(0, date.today().isoformat(), amount, kind, category_var.get().strip() or "سایر",
-                   description_var.get().strip(), "دستی", None, account)
+                Tx(0, date.today().isoformat(), amount, kind, category_entry.get().strip() or "سایر",
+                   description_entry.get().strip(), "دستی", None, account)
             )
             log.info("manual transaction added: %s %s %s", kind, amount, account)
             self._refresh_accounts()
@@ -302,13 +348,14 @@ class App(tk.Tk):
 
     def add_account(self):
         dialog = tk.Toplevel(self, bg=BG)
-        dialog.title(shape("افزودن حساب"))
-        name_var = tk.StringVar()
+        dialog.title("Add account")
+        name_entry = PersianEntry(dialog, width=30)
         ttk.Label(dialog, text=shape("نام حساب (مثلاً بانک شهر)")).grid(row=0, column=0, padx=8, pady=8)
-        ttk.Entry(dialog, textvariable=name_var, width=30).grid(row=0, column=1, padx=8, pady=8)
+        name_entry.grid(row=0, column=1, padx=8, pady=8)
+        name_entry.after_idle(name_entry.focus_set)
 
         def save():
-            name = name_var.get().strip()
+            name = name_entry.get().strip()
             if not name:
                 return
             self.ledger.ensure_account(name)
@@ -339,7 +386,7 @@ class App(tk.Tk):
 
     def import_sms(self):
         dialog = tk.Toplevel(self, bg=BG)
-        dialog.title(shape("وارد کردن پیامک‌ها"))
+        dialog.title("Paste SMS")
         ttk.Label(dialog, text=shape("پیامک‌ها را بچسبانید و بین هر دو پیامک یک خط با --- بگذارید.")).pack(padx=8, pady=8)
         text = tk.Text(dialog, width=64, height=18, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", padx=8, pady=8)
         text.pack(padx=8)
@@ -381,7 +428,7 @@ class App(tk.Tk):
 
     def show_report(self, report):
         window = tk.Toplevel(self, bg=BG)
-        window.title(shape(report.title))
+        window.title("Report")
         window.geometry("780x480")
 
         columns = [f"c{i}" for i in range(len(report.header))]
@@ -421,7 +468,7 @@ class App(tk.Tk):
         for handler in log.handlers:
             handler.flush()
         window = tk.Toplevel(self, bg=BG)
-        window.title(shape("لاگ‌ها"))
+        window.title("Logs")
         window.geometry("860x500")
         text = tk.Text(window, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", padx=8, pady=8, wrap="none")
         text.pack(fill="both", expand=True, padx=8, pady=8)
@@ -541,7 +588,7 @@ def report_crash(exc_type, exc_value, exc_traceback):
     """Writes an unexpected failure to the log file and shows it in a dialog."""
     log.critical("unexpected error", exc_info=(exc_type, exc_value, exc_traceback))
     messagebox.showerror(
-        "خطا",
+        "Error",
         f"{exc_type.__name__}: {exc_value}\n\n"
         f"جزئیات در فایل لاگ ثبت شد:\n{log_path()}",
     )
