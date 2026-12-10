@@ -4,6 +4,8 @@ The rules mirror the Android app's Sms.kt, Xlsx.kt, Reports.kt and Pdf.kt.
 """
 
 import hashlib
+import logging
+import logging.handlers
 import os
 import re
 import sqlite3
@@ -19,12 +21,16 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-DB_PATH = Path.home() / ".local" / "share" / "bank-sms-ledger" / "ledger.db"
+DATA_DIR = Path.home() / ".local" / "share" / "bank-sms-ledger"
+DB_PATH = DATA_DIR / "ledger.db"
+LOG_PATH = DATA_DIR / "log" / "bank-sms-ledger.log"
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
 ]
+
+DEFAULT_ACCOUNT = "حساب اصلی"
 
 INCOME = "INCOME"
 EXPENSE = "EXPENSE"
@@ -34,12 +40,41 @@ INCOME_WORDS = ["واریز", "دریافت", "deposit", "credit", "received"]
 LABELED_AMOUNT = re.compile(r"(?:مبلغ|amount)\D{0,20}?(\d[\d,٬.]*)", re.IGNORECASE)
 ANY_AMOUNT = re.compile(r"\d[\d,٬]*\d")
 BALANCE = re.compile(r"(?:موجودی|مانده)\D{0,20}?(\d[\d,٬]*)")
+BANK_NAME = re.compile(r"بانک\s+([آ-یA-Za-z]{2,20})")
 
 _DIGIT_MAP = {
     **{0x6F0 + i: str(i) for i in range(10)},
     **{0x660 + i: str(i) for i in range(10)},
 }
 _LETTER_MAP = str.maketrans({0x064A: "\u06cc", 0x0643: "\u06a9"})
+
+
+def log_path():
+    return LOG_PATH
+
+
+def setup_logging():
+    """Debug lines go to a rotating log file, warnings and above to the terminal too."""
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("bankledger")
+    if logger.handlers:
+        return logger
+    logger.setLevel(logging.DEBUG)
+    file_handler = logging.handlers.RotatingFileHandler(
+        LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    file_handler.setLevel(logging.DEBUG)
+    logger.addHandler(file_handler)
+    console = logging.StreamHandler()
+    console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    console.setLevel(logging.INFO)
+    logger.addHandler(console)
+    logger.info("logging started, file: %s", LOG_PATH)
+    return logger
+
+
+log = setup_logging()
 
 
 @dataclass
@@ -52,6 +87,7 @@ class Tx:
     description: str
     source: str
     balance: int | None = None  # account balance printed in the SMS, when there is one
+    account: str = DEFAULT_ACCOUNT
 
 
 @dataclass
@@ -94,34 +130,61 @@ class Ledger:
             "category TEXT NOT NULL, "
             "description TEXT NOT NULL, "
             "source TEXT NOT NULL, "
-            "dedupe_key TEXT UNIQUE)"
+            "dedupe_key TEXT UNIQUE, "
+            "balance INTEGER, "
+            "account TEXT NOT NULL DEFAULT 'حساب اصلی')"
         )
-        # Databases created before the balance column existed need it added
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS account (name TEXT PRIMARY KEY, bank TEXT)"
+        )
+        # Databases created by an older version need the newer columns
         columns = [row[1] for row in self.conn.execute("PRAGMA table_info(tx)")]
         if "balance" not in columns:
             self.conn.execute("ALTER TABLE tx ADD COLUMN balance INTEGER")
+        if "account" not in columns:
+            self.conn.execute("ALTER TABLE tx ADD COLUMN account TEXT NOT NULL DEFAULT 'حساب اصلی'")
+        self.conn.execute("INSERT OR IGNORE INTO account (name) VALUES (?)", (DEFAULT_ACCOUNT,))
         self.conn.commit()
 
     def insert(self, tx, key=None):
         """Stores the transaction. Returns False when a transaction with the same key already exists."""
+        self.ensure_account(tx.account)
         cursor = self.conn.execute(
-            "INSERT OR IGNORE INTO tx (day, amount, type, category, description, source, dedupe_key, balance) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.source, key, tx.balance),
+            "INSERT OR IGNORE INTO tx "
+            "(day, amount, type, category, description, source, dedupe_key, balance, account) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.source, key, tx.balance, tx.account),
         )
         self.conn.commit()
         return cursor.rowcount == 1
 
-    def all(self):
-        rows = self.conn.execute(
-            "SELECT id, day, amount, type, category, description, source, balance "
-            "FROM tx ORDER BY day DESC, id DESC"
-        ).fetchall()
+    def all(self, account=None):
+        """All transactions, newest first, or only one account's when account is given."""
+        query = "SELECT id, day, amount, type, category, description, source, balance, account FROM tx"
+        params = ()
+        if account:
+            query += " WHERE account = ?"
+            params = (account,)
+        rows = self.conn.execute(query + " ORDER BY day DESC, id DESC", params).fetchall()
         return [Tx(*row) for row in rows]
+
+    def account_names(self):
+        return [row[0] for row in self.conn.execute("SELECT name FROM account ORDER BY name")]
+
+    def ensure_account(self, name, bank=None):
+        """Adds the account when it is not known yet, and returns its name."""
+        name = (name or DEFAULT_ACCOUNT).strip() or DEFAULT_ACCOUNT
+        self.conn.execute("INSERT OR IGNORE INTO account (name, bank) VALUES (?, ?)", (name, bank))
+        self.conn.commit()
+        return name
 
     def delete(self, tx_id):
         self.conn.execute("DELETE FROM tx WHERE id = ?", (tx_id,))
         self.conn.commit()
+
+
+def account_names(ledger):
+    return ledger.account_names()
 
 
 JALALI_MONTH_DAYS = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29]
@@ -171,8 +234,17 @@ def jalali_text_to_iso(text):
     return f"{gy:04d}-{gm:02d}-{gd:02d}"
 
 
-def parse_sms(body, day):
-    """Turns a bank SMS into a transaction and its dedupe key, or None when it is not a bank movement."""
+def detect_bank(text):
+    """Finds the bank name written in the SMS ("بانک شهر") and returns it, or None."""
+    match = BANK_NAME.search(text)
+    return f"بانک {match.group(1)}" if match else None
+
+
+def parse_sms(body, day, account=None):
+    """Turns a bank SMS into a transaction and its dedupe key, or None when it is not a bank movement.
+
+    The account is the one given, else the bank named in the SMS, else the default account.
+    """
     # Banks often write Arabic yeh and kaf (ي, ك), while the keywords use Persian ones (ی, ک)
     text = normalize_digits(body).translate(_LETTER_MAP)
     lower = text.lower()
@@ -181,13 +253,19 @@ def parse_sms(body, day):
     elif any(word in lower for word in INCOME_WORDS):
         kind = INCOME
     else:
+        log.debug("sms skipped, no debit or credit keyword: %s", body.strip()[:80])
         return None
     amount = find_amount(text)
     if amount is None:
+        log.debug("sms skipped, no readable amount: %s", body.strip()[:80])
         return None
     key = "sms:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
     sms_day = jalali_text_to_iso(text) or day
-    return Tx(0, sms_day, amount, kind, "سایر", body.strip()[:200], "پیامک", find_balance(text)), key
+    sms_account = account or detect_bank(text) or DEFAULT_ACCOUNT
+    return (
+        Tx(0, sms_day, amount, kind, "سایر", body.strip()[:200], "پیامک", find_balance(text), sms_account),
+        key,
+    )
 
 
 def find_balance(text):
@@ -208,18 +286,18 @@ def find_amount(text):
     return to_amount(raw.split(".")[0])
 
 
-def import_xlsx(ledger, path):
+def import_xlsx(ledger, path, account=None):
     """Reads the first sheet: date, type, amount, category, description. The first row is a header."""
     sheet = load_workbook(path, data_only=True).worksheets[0]
     added = 0
     for row in list(sheet.iter_rows(values_only=True))[1:]:
-        parsed = _row_to_tx(row)
+        parsed = _row_to_tx(row, account)
         if parsed and ledger.insert(*parsed):
             added += 1
     return added
 
 
-def _row_to_tx(row):
+def _row_to_tx(row, account=None):
     cells = (list(row) + [None] * 5)[:5]
     day = _parse_day(cells[0])
     amount = _parse_amount(cells[2])
@@ -229,7 +307,7 @@ def _row_to_tx(row):
     kind = INCOME if ("درآمد" in type_text or "واریز" in type_text) else EXPENSE
     category = str(cells[3] or "").strip() or "سایر"
     description = str(cells[4] or "")
-    tx = Tx(0, day, amount, kind, category, description, "اکسل")
+    tx = Tx(0, day, amount, kind, category, description, "اکسل", None, account or DEFAULT_ACCOUNT)
     return tx, f"xlsx:{day}:{kind}:{amount}:{description}"
 
 
@@ -287,10 +365,10 @@ def category_report(txs, month):
 
 def all_report(txs):
     rows = [
-        [tx.day, "درآمد" if tx.type == INCOME else "هزینه", tx.amount, tx.category, tx.description, tx.source]
+        [tx.day, tx.account, "درآمد" if tx.type == INCOME else "هزینه", tx.amount, tx.category, tx.description, tx.source]
         for tx in txs
     ]
-    return Report("همه تراکنش‌ها", ["تاریخ", "نوع", "مبلغ", "دسته", "شرح", "منبع"], rows)
+    return Report("همه تراکنش‌ها", ["تاریخ", "حساب", "نوع", "مبلغ", "دسته", "شرح", "منبع"], rows)
 
 
 def _font_name():

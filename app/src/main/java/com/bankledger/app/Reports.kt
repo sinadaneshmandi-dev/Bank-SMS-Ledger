@@ -45,10 +45,11 @@ object Reports {
 
     fun all(txs: List<Tx>): Report = Report(
         "همه تراکنش‌ها",
-        listOf("تاریخ", "نوع", "مبلغ", "دسته", "شرح", "منبع"),
+        listOf("تاریخ", "حساب", "نوع", "مبلغ", "دسته", "شرح", "منبع"),
         txs.map {
             listOf(
                 Fmt.date(it.date),
+                it.account,
                 if (it.type == TxType.INCOME) "درآمد" else "هزینه",
                 it.amount,
                 it.category,

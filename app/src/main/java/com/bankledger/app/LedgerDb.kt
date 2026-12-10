@@ -8,6 +8,8 @@ import android.database.sqlite.SQLiteOpenHelper
 
 enum class TxType { INCOME, EXPENSE }
 
+const val DEFAULT_ACCOUNT = "حساب اصلی"
+
 data class Tx(
     val id: Long,
     val date: Long,
@@ -16,10 +18,12 @@ data class Tx(
     val category: String,
     val description: String,
     val source: String,
+    val balance: Long? = null,
+    val account: String = DEFAULT_ACCOUNT,
 )
 
 class LedgerDb private constructor(context: Context) :
-    SQLiteOpenHelper(context, "ledger.db", null, 1) {
+    SQLiteOpenHelper(context, "ledger.db", null, 2) {
 
     companion object {
         @Volatile
@@ -41,14 +45,30 @@ class LedgerDb private constructor(context: Context) :
                 "category TEXT NOT NULL, " +
                 "description TEXT NOT NULL, " +
                 "source TEXT NOT NULL, " +
-                "dedupe_key TEXT UNIQUE)"
+                "dedupe_key TEXT UNIQUE, " +
+                "balance INTEGER, " +
+                "account TEXT NOT NULL DEFAULT '$DEFAULT_ACCOUNT')"
         )
+        db.execSQL("CREATE TABLE account (name TEXT PRIMARY KEY, bank TEXT)")
+        db.execSQL("INSERT OR IGNORE INTO account (name) VALUES ('$DEFAULT_ACCOUNT')")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        val existing = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(tx)", null).use { c ->
+            while (c.moveToNext()) existing += c.getString(1)
+        }
+        if ("balance" !in existing) db.execSQL("ALTER TABLE tx ADD COLUMN balance INTEGER")
+        if ("account" !in existing) {
+            db.execSQL("ALTER TABLE tx ADD COLUMN account TEXT NOT NULL DEFAULT '$DEFAULT_ACCOUNT'")
+        }
+        db.execSQL("CREATE TABLE IF NOT EXISTS account (name TEXT PRIMARY KEY, bank TEXT)")
+        db.execSQL("INSERT OR IGNORE INTO account (name) VALUES ('$DEFAULT_ACCOUNT')")
+    }
 
     /** Stores the transaction. Returns false when a transaction with the same key already exists. */
     fun insert(tx: Tx, key: String?): Boolean {
+        ensureAccount(tx.account)
         val values = ContentValues().apply {
             put("date", tx.date)
             put("amount", tx.amount)
@@ -57,17 +77,37 @@ class LedgerDb private constructor(context: Context) :
             put("description", tx.description)
             put("source", tx.source)
             put("dedupe_key", key)
+            put("balance", tx.balance)
+            put("account", tx.account)
         }
-        return writableDatabase.insertWithOnConflict(
-            "tx", null, values, SQLiteDatabase.CONFLICT_IGNORE
-        ) != -1L
+        val id = writableDatabase.insertWithOnConflict("tx", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        return id != -1L
     }
 
-    fun all(): List<Tx> =
-        readableDatabase.rawQuery(
-            "SELECT id, date, amount, type, category, description, source FROM tx ORDER BY date DESC, id DESC",
-            null
+    /** All transactions, newest first, or one account's when account is not null. */
+    fun all(account: String? = null): List<Tx> {
+        val selection = if (account != null) "account = ?" else null
+        val args = if (account != null) arrayOf(account) else null
+        return readableDatabase.query(
+            "tx", null, selection, args, null, null, "date DESC, id DESC"
         ).use { readAll(it) }
+    }
+
+    fun accountNames(): List<String> =
+        readableDatabase.rawQuery("SELECT name FROM account ORDER BY name", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+
+    /** Adds the account when it is not known yet, and returns its name. */
+    fun ensureAccount(name: String, bank: String? = null): String {
+        val clean = name.trim().ifBlank { DEFAULT_ACCOUNT }
+        val values = ContentValues().apply {
+            put("name", clean)
+            put("bank", bank)
+        }
+        writableDatabase.insertWithOnConflict("account", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        return clean
+    }
 
     fun delete(id: Long) {
         writableDatabase.delete("tx", "id = ?", arrayOf(id.toString()))
@@ -77,13 +117,15 @@ class LedgerDb private constructor(context: Context) :
         val out = mutableListOf<Tx>()
         while (c.moveToNext()) {
             out += Tx(
-                id = c.getLong(0),
-                date = c.getLong(1),
-                amount = c.getLong(2),
-                type = TxType.valueOf(c.getString(3)),
-                category = c.getString(4),
-                description = c.getString(5),
-                source = c.getString(6),
+                id = c.getLong(c.getColumnIndexOrThrow("id")),
+                date = c.getLong(c.getColumnIndexOrThrow("date")),
+                amount = c.getLong(c.getColumnIndexOrThrow("amount")),
+                type = TxType.valueOf(c.getString(c.getColumnIndexOrThrow("type"))),
+                category = c.getString(c.getColumnIndexOrThrow("category")),
+                description = c.getString(c.getColumnIndexOrThrow("description")),
+                source = c.getString(c.getColumnIndexOrThrow("source")),
+                balance = c.getColumnIndexOrThrow("balance").let { if (c.isNull(it)) null else c.getLong(it) },
+                account = c.getString(c.getColumnIndexOrThrow("account")),
             )
         }
         return out

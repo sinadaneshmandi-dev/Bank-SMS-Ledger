@@ -16,7 +16,7 @@ import java.util.zip.ZipOutputStream
 object Xlsx {
 
     /** Reads the first sheet. Columns: date, type, amount, category, description. The first row is a header. */
-    fun readTransactions(input: InputStream): List<Pair<Tx, String>> {
+    fun readTransactions(input: InputStream, account: String = DEFAULT_ACCOUNT): List<Pair<Tx, String>> {
         val parts = HashMap<String, ByteArray>()
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
@@ -27,7 +27,7 @@ object Xlsx {
         }
         val sheet = parts["xl/worksheets/sheet1.xml"] ?: throw IllegalArgumentException("no first sheet")
         val shared = sharedStrings(parts["xl/sharedStrings.xml"])
-        return sheetRows(sheet, shared).drop(1).mapNotNull { toTransaction(it) }
+        return sheetRows(sheet, shared).drop(1).mapNotNull { toTransaction(it, account) }
     }
 
     /** Writes rows as a one-sheet workbook. The first row is the header; numbers stay numeric. */
@@ -46,14 +46,14 @@ object Xlsx {
         }
     }
 
-    private fun toTransaction(row: Map<Int, String>): Pair<Tx, String>? {
+    private fun toTransaction(row: Map<Int, String>, account: String): Pair<Tx, String>? {
         val date = parseDate(row[0].orEmpty()) ?: return null
         val amount = row[2]?.let { parseAmount(it) } ?: return null
         val typeText = row[1].orEmpty()
         val type = if (typeText.contains("درآمد") || typeText.contains("واریز")) TxType.INCOME else TxType.EXPENSE
         val category = row[3].orEmpty().ifBlank { "سایر" }
         val description = row[4].orEmpty()
-        val tx = Tx(0, date, amount, type, category, description, "اکسل")
+        val tx = Tx(0, date, amount, type, category, description, "اکسل", null, account)
         return tx to "xlsx:$date:${type.name}:$amount:$description"
     }
 

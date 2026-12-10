@@ -2,15 +2,18 @@
 
 Linux has no access to the phone's SMS, so bank messages are pasted in, and Excel files are imported.
 Tk does not join or reorder Persian text, so every Persian label and value shown goes through shape().
+Every failure is written to the log file shown under Tools > Logs.
 """
 
 import re
+import sys
 import tkinter as tk
 from datetime import date
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 from ledger import (
+    DEFAULT_ACCOUNT,
     EXPENSE,
     INCOME,
     Ledger,
@@ -20,6 +23,8 @@ from ledger import (
     export_pdf,
     export_xlsx,
     import_xlsx,
+    log,
+    log_path,
     monthly_report,
     parse_sms,
     shape,
@@ -27,6 +32,7 @@ from ledger import (
 )
 
 SMS_SEPARATOR = re.compile(r"^\s*---\s*$", re.MULTILINE)
+ALL_ACCOUNTS = "همه حساب‌ها"
 
 # Dark palette: a dark background with light text, and separate colours for income, expense and balance
 BG = "#0f1420"
@@ -37,22 +43,28 @@ SELECT = "#34446b"
 TEXT = "#e6e9f2"
 MUTED = "#8c96ab"
 ACCENT = "#6c8cff"
+ACCENT_LIGHT = "#8aa4ff"
 INCOME_COLOR = "#34d399"
 EXPENSE_COLOR = "#f87171"
 BALANCE_COLOR = "#60a5fa"
+CHART_COLORS = ["#6c8cff", "#34d399", "#f87171", "#fbbf24", "#a78bfa", "#22d3ee", "#fb923c", "#f472b6"]
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(shape("حساب‌داری"))
-        self.geometry("1080x640")
+        self.geometry("1180x720")
         self.configure(bg=BG)
         self.ledger = Ledger()
+        self.account_var = ALL_ACCOUNTS
         self._apply_style()
         self._build_menu()
         self._build_layout()
+        self._refresh_accounts()
         self.refresh()
+
+    # ---------- style and layout ----------
 
     def _apply_style(self):
         style = ttk.Style(self)
@@ -64,13 +76,16 @@ class App(tk.Tk):
         style.configure("Muted.TLabel", background=PANEL, foreground=MUTED)
         style.configure("Card.TFrame", background=CARD)
         style.configure("CardTitle.TLabel", background=CARD, foreground=MUTED)
-        style.configure("Side.TButton", background=PANEL, foreground=TEXT, borderwidth=0, focusthickness=0, padding=(14, 10))
+        style.configure("Side.TButton", background=PANEL, foreground=TEXT, borderwidth=0, focusthickness=0, padding=(14, 9))
         style.map("Side.TButton", background=[("active", SELECT), ("pressed", ACCENT)])
-        style.configure("Accent.TButton", background=ACCENT, foreground="#ffffff", borderwidth=0, focusthickness=0, padding=(14, 8))
-        style.map("Accent.TButton", background=[("active", "#8aa4ff")])
+        style.configure("Accent.TButton", background=ACCENT, foreground="#ffffff", borderwidth=0, focusthickness=0, padding=(12, 8))
+        style.map("Accent.TButton", background=[("active", ACCENT_LIGHT)])
         style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT, bordercolor=SELECT)
         style.configure("TCombobox", fieldbackground=FIELD, foreground=TEXT, background=FIELD, arrowcolor=TEXT)
         style.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)])
+        style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=0)
+        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(18, 8), borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", TEXT)])
         style.configure("Ledger.Treeview", background=FIELD, fieldbackground=FIELD, foreground=TEXT, rowheight=30, borderwidth=0)
         style.map("Ledger.Treeview", background=[("selected", SELECT)], foreground=[("selected", TEXT)])
         style.configure("Ledger.Treeview.Heading", background=CARD, foreground=MUTED, relief="flat", padding=6)
@@ -84,6 +99,7 @@ class App(tk.Tk):
 
         actions = tk.Menu(menubar, **menu_style)
         actions.add_command(label=shape("افزودن تراکنش"), command=self.add_transaction)
+        actions.add_command(label=shape("افزودن حساب"), command=self.add_account)
         actions.add_command(label=shape("درج از فایل اکسل"), command=self.import_excel)
         actions.add_command(label=shape("وارد کردن متن پیامک‌های بانکی"), command=self.import_sms)
         actions.add_separator()
@@ -96,15 +112,27 @@ class App(tk.Tk):
         reports.add_command(label=shape("همه تراکنش‌ها"), command=self.show_all)
         menubar.add_cascade(label=shape("گزارش"), menu=reports)
 
+        tools = tk.Menu(menubar, **menu_style)
+        tools.add_command(label=shape("نمایش لاگ‌ها"), command=self.show_logs)
+        menubar.add_cascade(label=shape("ابزارها"), menu=tools)
+
         self.config(menu=menubar)
 
     def _build_layout(self):
-        sidebar = ttk.Frame(self, style="Panel.TFrame", width=220)
+        sidebar = ttk.Frame(self, style="Panel.TFrame", width=230)
         sidebar.pack(side="right", fill="y")
         sidebar.pack_propagate(False)
-        tk.Label(sidebar, text=shape("حساب‌داری"), bg=PANEL, fg=TEXT, font=self.value_font).pack(pady=(24, 16))
+        tk.Label(sidebar, text=shape("حساب‌داری"), bg=PANEL, fg=TEXT, font=self.value_font).pack(pady=(24, 14))
 
-        ttk.Label(sidebar, text=shape("عملیات"), style="Muted.TLabel").pack(anchor="e", padx=16)
+        ttk.Label(sidebar, text=shape("حساب"), style="Muted.TLabel").pack(anchor="e", padx=16)
+        self.account_box = ttk.Combobox(sidebar, state="readonly")
+        self.account_box.pack(fill="x", padx=12, pady=4)
+        self.account_box.bind("<<ComboboxSelected>>", self._on_account_changed)
+        ttk.Button(sidebar, text=shape("افزودن حساب"), style="Side.TButton", command=self.add_account).pack(
+            fill="x", padx=12, pady=3
+        )
+
+        ttk.Label(sidebar, text=shape("عملیات"), style="Muted.TLabel").pack(anchor="e", padx=16, pady=(16, 0))
         for label, command in [
             ("افزودن تراکنش", self.add_transaction),
             ("درج از فایل اکسل", self.import_excel),
@@ -113,7 +141,7 @@ class App(tk.Tk):
         ]:
             ttk.Button(sidebar, text=shape(label), style="Side.TButton", command=command).pack(fill="x", padx=12, pady=3)
 
-        ttk.Label(sidebar, text=shape("گزارش‌ها"), style="Muted.TLabel").pack(anchor="e", padx=16, pady=(18, 0))
+        ttk.Label(sidebar, text=shape("گزارش‌ها"), style="Muted.TLabel").pack(anchor="e", padx=16, pady=(16, 0))
         for label, command in [
             ("گزارش ماهانه", self.show_monthly),
             ("هزینه‌ها به تفکیک دسته", self.show_category),
@@ -121,29 +149,41 @@ class App(tk.Tk):
         ]:
             ttk.Button(sidebar, text=shape(label), style="Side.TButton", command=command).pack(fill="x", padx=12, pady=3)
 
+        ttk.Button(sidebar, text=shape("لاگ‌ها"), style="Side.TButton", command=self.show_logs).pack(
+            side="bottom", fill="x", padx=12, pady=14
+        )
+
         main = ttk.Frame(self)
         main.pack(side="left", fill="both", expand=True, padx=16, pady=16)
 
         cards = ttk.Frame(main)
-        cards.pack(fill="x", pady=(0, 16))
+        cards.pack(fill="x", pady=(0, 14))
         self.balance_value = self._card(cards, "موجودی حساب (آخرین پیامک)", BALANCE_COLOR)
         self.income_value = self._card(cards, "درآمد این ماه", INCOME_COLOR)
         self.expense_value = self._card(cards, "هزینه این ماه", EXPENSE_COLOR)
         self.net_value = self._card(cards, "مانده این ماه", TEXT)
 
-        table_frame = ttk.Frame(main)
-        table_frame.pack(fill="both", expand=True)
-        columns = ("day", "type", "amount", "balance", "category", "description", "source")
-        headings = ("تاریخ", "نوع", "مبلغ", "موجودی", "دسته", "شرح", "منبع")
-        self.table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="extended", style="Ledger.Treeview")
+        self.notebook = ttk.Notebook(main)
+        self.notebook.pack(fill="both", expand=True)
+
+        ledger_tab = ttk.Frame(self.notebook)
+        self.notebook.add(ledger_tab, text=shape("تراکنش‌ها"))
+        columns = ("day", "account", "type", "amount", "balance", "category", "description")
+        headings = ("تاریخ", "حساب", "نوع", "مبلغ", "موجودی", "دسته", "شرح")
+        self.table = ttk.Treeview(ledger_tab, columns=columns, show="headings", selectmode="extended", style="Ledger.Treeview")
         for column, heading in zip(columns, headings):
             self.table.heading(column, text=shape(heading))
             self.table.column(column, anchor="center")
-        self.table.column("description", anchor="e", width=260)
-        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.table.yview)
+        self.table.column("description", anchor="e", width=240)
+        scrollbar = ttk.Scrollbar(ledger_tab, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scrollbar.set)
         self.table.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
+
+        charts_tab = ttk.Frame(self.notebook)
+        self.notebook.add(charts_tab, text=shape("نمودارها"))
+        self.chart_area = ChartArea(charts_tab, self)
+        self.chart_area.pack(fill="both", expand=True)
 
     def _card(self, parent, title, color):
         frame = ttk.Frame(parent, style="Card.TFrame", padding=(16, 12))
@@ -153,8 +193,32 @@ class App(tk.Tk):
         value.pack(fill="x", pady=(6, 0))
         return value
 
+    # ---------- data ----------
+
+    def _refresh_accounts(self):
+        names = [ALL_ACCOUNTS] + self.ledger.account_names()
+        self.account_box.configure(values=[shape(name) for name in names])
+        if self.account_var not in names:
+            self.account_var = ALL_ACCOUNTS
+        self.account_box.set(shape(self.account_var))
+
+    def _on_account_changed(self, _event=None):
+        # The box shows shaped text, so map the selection back to the stored account name
+        for name in [ALL_ACCOUNTS] + self.ledger.account_names():
+            if shape(name) == self.account_box.get():
+                self.account_var = name
+                break
+        self.refresh()
+
+    def selected_account(self):
+        """The account new transactions go into, or None when all accounts are shown."""
+        return None if self.account_var == ALL_ACCOUNTS else self.account_var
+
+    def current_txs(self):
+        return self.ledger.all(self.selected_account())
+
     def refresh(self):
-        txs = self.ledger.all()
+        txs = self.current_txs()
         self.table.delete(*self.table.get_children())
         for tx in txs:
             sign = "+" if tx.type == INCOME else "-"
@@ -164,15 +228,16 @@ class App(tk.Tk):
                 iid=str(tx.id),
                 values=(
                     tx.day,
+                    shape(tx.account),
                     shape("درآمد" if tx.type == INCOME else "هزینه"),
                     f"{sign}{tx.amount:,}",
                     "" if tx.balance is None else f"{tx.balance:,}",
                     shape(tx.category),
                     shape(tx.description),
-                    shape(tx.source),
                 ),
             )
         self._update_cards(txs)
+        self.chart_area.draw(txs)
 
     def _update_cards(self, txs):
         balance = next((tx.balance for tx in txs if tx.balance is not None), None)
@@ -184,16 +249,21 @@ class App(tk.Tk):
         self.expense_value.config(text=f"{expense:,}")
         self.net_value.config(text=f"{income - expense:,}")
 
+    # ---------- dialogs ----------
+
     def add_transaction(self):
         dialog = tk.Toplevel(self, bg=BG)
         dialog.title(shape("تراکنش جدید"))
 
         amount_var = tk.StringVar()
         kind_var = tk.StringVar(value="هزینه")
+        names = self.ledger.account_names()
+        account_var = tk.StringVar(value=self.selected_account() or (names[0] if names else DEFAULT_ACCOUNT))
         category_var = tk.StringVar()
         description_var = tk.StringVar()
 
         fields = [
+            ("حساب", ttk.Combobox(dialog, textvariable=account_var, values=names)),
             ("مبلغ", ttk.Entry(dialog, textvariable=amount_var)),
             ("نوع", ttk.Combobox(dialog, textvariable=kind_var, values=["هزینه", "درآمد"], state="readonly")),
             ("دسته (پیش‌فرض: سایر)", ttk.Entry(dialog, textvariable=category_var)),
@@ -209,10 +279,13 @@ class App(tk.Tk):
                 messagebox.showerror(shape("خطا"), shape("مبلغ معتبر وارد کنید."), parent=dialog)
                 return
             kind = INCOME if kind_var.get() == "درآمد" else EXPENSE
+            account = self.ledger.ensure_account(account_var.get().strip() or DEFAULT_ACCOUNT)
             self.ledger.insert(
                 Tx(0, date.today().isoformat(), amount, kind, category_var.get().strip() or "سایر",
-                   description_var.get().strip(), "دستی")
+                   description_var.get().strip(), "دستی", None, account)
             )
+            log.info("manual transaction added: %s %s %s", kind, amount, account)
+            self._refresh_accounts()
             self.refresh()
             dialog.destroy()
 
@@ -220,15 +293,40 @@ class App(tk.Tk):
             row=len(fields), column=1, sticky="e", padx=8, pady=8
         )
 
+    def add_account(self):
+        dialog = tk.Toplevel(self, bg=BG)
+        dialog.title(shape("افزودن حساب"))
+        name_var = tk.StringVar()
+        ttk.Label(dialog, text=shape("نام حساب (مثلاً بانک شهر)")).grid(row=0, column=0, padx=8, pady=8)
+        ttk.Entry(dialog, textvariable=name_var, width=30).grid(row=0, column=1, padx=8, pady=8)
+
+        def save():
+            name = name_var.get().strip()
+            if not name:
+                return
+            self.ledger.ensure_account(name)
+            log.info("account created: %s", name)
+            self.account_var = name
+            self._refresh_accounts()
+            self.refresh()
+            dialog.destroy()
+
+        ttk.Button(dialog, text=shape("ثبت"), style="Accent.TButton", command=save).grid(
+            row=1, column=1, sticky="e", padx=8, pady=8
+        )
+
     def import_excel(self):
         path = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")])
         if not path:
             return
         try:
-            added = import_xlsx(self.ledger, path)
+            added = import_xlsx(self.ledger, path, self.selected_account())
         except Exception as exc:
+            log.exception("excel import failed: %s", exc)
             messagebox.showerror(shape("خطا"), shape("فایل اکسل خوانده نشد:") + f"\n{exc}")
             return
+        log.info("excel import: %s rows added from %s", added, path)
+        self._refresh_accounts()
         self.refresh()
         messagebox.showinfo(shape("انجام شد"), shape(f"{added} تراکنش از اکسل اضافه شد"))
 
@@ -243,9 +341,15 @@ class App(tk.Tk):
             today = date.today().isoformat()
             added = 0
             for body in SMS_SEPARATOR.split(text.get("1.0", "end")):
-                parsed = parse_sms(body.strip(), today)
+                if not body.strip():
+                    continue
+                parsed = parse_sms(body.strip(), today, self.selected_account())
                 if parsed and self.ledger.insert(*parsed):
                     added += 1
+                elif parsed:
+                    log.debug("sms already stored: %s", body.strip()[:60])
+            log.info("sms import: %s rows added", added)
+            self._refresh_accounts()
             self.refresh()
             dialog.destroy()
             messagebox.showinfo(shape("انجام شد"), shape(f"{added} تراکنش اضافه شد"))
@@ -257,19 +361,21 @@ class App(tk.Tk):
             self.ledger.delete(int(iid))
         self.refresh()
 
+    # ---------- reports ----------
+
     def show_monthly(self):
-        self.show_report(monthly_report(self.ledger.all()))
+        self.show_report(monthly_report(self.current_txs()))
 
     def show_category(self):
-        self.show_report(category_report(self.ledger.all(), date.today().strftime("%Y-%m")))
+        self.show_report(category_report(self.current_txs(), date.today().strftime("%Y-%m")))
 
     def show_all(self):
-        self.show_report(all_report(self.ledger.all()))
+        self.show_report(all_report(self.current_txs()))
 
     def show_report(self, report):
         window = tk.Toplevel(self, bg=BG)
         window.title(shape(report.title))
-        window.geometry("760x480")
+        window.geometry("780x480")
 
         columns = [f"c{i}" for i in range(len(report.header))]
         table = ttk.Treeview(window, columns=columns, show="headings", style="Ledger.Treeview")
@@ -299,8 +405,134 @@ class App(tk.Tk):
             export_pdf(report, path)
         else:
             export_xlsx(report, path)
+        log.info("report exported as %s to %s", kind, path)
         messagebox.showinfo(shape("ذخیره شد"), path)
+
+    # ---------- logs ----------
+
+    def show_logs(self):
+        for handler in log.handlers:
+            handler.flush()
+        window = tk.Toplevel(self, bg=BG)
+        window.title(shape("لاگ‌ها"))
+        window.geometry("860x500")
+        text = tk.Text(window, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", padx=8, pady=8, wrap="none")
+        text.pack(fill="both", expand=True, padx=8, pady=8)
+        try:
+            text.insert("1.0", "\n".join(log_path().read_text(encoding="utf-8").splitlines()[-400:]))
+        except FileNotFoundError:
+            text.insert("1.0", "هنوز لاگی ثبت نشده است.")
+        text.see("end")
+        ttk.Label(window, text=shape(f"مسیر فایل: {log_path()}")).pack(pady=(0, 6))
+
+
+class ChartArea(ttk.Frame):
+    """Two charts drawn on Tk canvases: income against expense per month, and the month's expenses by category."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.bar = tk.Canvas(self, bg=CARD, highlightthickness=0, height=260)
+        self.bar.pack(fill="both", expand=True, padx=8, pady=(8, 4))
+        self.pie = tk.Canvas(self, bg=CARD, highlightthickness=0, height=260)
+        self.pie.pack(fill="both", expand=True, padx=8, pady=(4, 8))
+
+    def draw(self, txs):
+        self._draw_bars(txs)
+        self._draw_pie(txs)
+
+    def _draw_bars(self, txs):
+        canvas = self.bar
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), 420)
+        height = max(canvas.winfo_height(), 200)
+        canvas.create_text(width - 12, 14, text=shape("درآمد و هزینه شش ماه اخیر"), fill=TEXT, anchor="ne")
+
+        months = {}
+        for tx in txs:
+            income, expense = months.get(tx.day[:7], (0, 0))
+            if tx.type == INCOME:
+                income += tx.amount
+            else:
+                expense += tx.amount
+            months[tx.day[:7]] = (income, expense)
+        keys = sorted(months)[-6:]
+        if not keys:
+            canvas.create_text(width / 2, height / 2, text=shape("داده‌ای برای نمایش نیست"), fill=MUTED)
+            return
+
+        peak = max(max(pair) for pair in months.values()) or 1
+        left, right, top, bottom = 70, 20, 50, 34
+        plot_width = width - left - right
+        plot_height = height - top - bottom
+        bar_width = plot_width / len(keys) / 3
+        for step in range(5):
+            y = top + plot_height * step / 4
+            canvas.create_line(left, y, width - right, y, fill=SELECT)
+            canvas.create_text(left - 8, y, text=shape(f"{int(peak * (4 - step) / 4):,}"), fill=MUTED, anchor="e")
+        for index, month in enumerate(keys):
+            income, expense = months[month]
+            center = left + plot_width * (index + 0.5) / len(keys)
+            for offset, value, color in [(-bar_width / 2, income, INCOME_COLOR), (bar_width / 2, expense, EXPENSE_COLOR)]:
+                bar_height = plot_height * value / peak
+                x = center + offset - bar_width / 2
+                canvas.create_rectangle(x, top + plot_height - bar_height, x + bar_width,
+                                        top + plot_height, fill=color, outline="")
+            canvas.create_text(center, height - 15, text=shape(month), fill=MUTED)
+        canvas.create_text(left, height - 15, text=shape("درآمد"), fill=INCOME_COLOR, anchor="w")
+        canvas.create_text(left + 60, height - 15, text=shape("هزینه"), fill=EXPENSE_COLOR, anchor="w")
+
+    def _draw_pie(self, txs):
+        canvas = self.pie
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), 420)
+        height = max(canvas.winfo_height(), 200)
+        title = "هزینه این ماه به تفکیک دسته"
+        if self.app.selected_account():
+            title = f"هزینه این ماه - {self.app.selected_account()}"
+        canvas.create_text(width - 12, 14, text=shape(title), fill=TEXT, anchor="ne")
+
+        this_month = date.today().strftime("%Y-%m")
+        totals = {}
+        for tx in txs:
+            if tx.type == EXPENSE and tx.day[:7] == this_month:
+                totals[tx.category] = totals.get(tx.category, 0) + tx.amount
+        if not totals:
+            canvas.create_text(width / 2, height / 2, text=shape("این ماه هزینه‌ای ثبت نشده است"), fill=MUTED)
+            return
+
+        ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)
+        total = sum(totals.values())
+        size = min(height - 60, 190)
+        x0, y0 = 40, (height - size) / 2
+        start = 90
+        for index, (_, value) in enumerate(ranked):
+            extent = -360 * value / total
+            canvas.create_arc(x0, y0, x0 + size, y0 + size, start=start, extent=extent,
+                              fill=CHART_COLORS[index % len(CHART_COLORS)], outline=CARD)
+            start += extent
+
+        legend_x = x0 + size + 40
+        for index, (category, value) in enumerate(ranked[:8]):
+            y = y0 + 10 + index * 24
+            canvas.create_rectangle(legend_x, y, legend_x + 12, y + 12,
+                                    fill=CHART_COLORS[index % len(CHART_COLORS)], outline="")
+            share = value / total * 100
+            canvas.create_text(legend_x + 20, y + 6, text=shape(category), fill=TEXT, anchor="w")
+            canvas.create_text(legend_x + 150, y + 6, text=f"{share:.0f}%", fill=MUTED, anchor="w")
+
+
+def report_crash(exc_type, exc_value, exc_traceback):
+    """Writes an unexpected failure to the log file and shows it in a dialog."""
+    log.critical("unexpected error", exc_info=(exc_type, exc_value, exc_traceback))
+    messagebox.showerror(
+        "خطا",
+        f"{exc_type.__name__}: {exc_value}\n\n"
+        f"جزئیات در فایل لاگ ثبت شد:\n{log_path()}",
+    )
 
 
 if __name__ == "__main__":
+    sys.excepthook = report_crash
+    log.info("app started")
     App().mainloop()
