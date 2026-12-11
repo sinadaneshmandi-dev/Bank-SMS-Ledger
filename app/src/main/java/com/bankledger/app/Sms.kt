@@ -21,25 +21,45 @@ fun normalizeDigits(s: String): String = buildString(s.length) {
 }
 
 /**
- * Turns a bank SMS into a transaction. Keyword based, so it needs tuning for each bank's wording.
- * The account is the bank named in the message ("بانک شهر"), else the default account.
- * The date is the Jalali date written in the message when there is one, else the given timestamp.
+ * Turns a bank SMS into a transaction. Amounts are stored in toman; bank figures are usually in rial.
+ * A message is a bank movement only when it names a known bank or shows a balance, and has a debit or credit word.
  */
 object SmsParser {
-    private val expenseWords = listOf("برداشت", "خرید", "پرداخت", "withdraw", "debit", "purchase")
-    private val incomeWords = listOf("واریز", "دریافت", "deposit", "credit", "received")
-    private val labeledAmount = Regex("""(?:مبلغ|amount)\D{0,20}?(\d[\d,٬.]*)""", RegexOption.IGNORE_CASE)
-    private val anyAmount = Regex("""\d[\d,٬]*\d""")
-    private val balancePattern = Regex("""(?:موجودی|مانده)\D{0,20}?(\d[\d,٬]*)""")
-    private val bankPattern = Regex("""بانک\s+([آ-یA-Za-z]{2,20})""")
+    private val expenseWords = listOf("برداشت", "خرید", "پرداخت", "کاهش اعتبار", "withdraw", "debit", "purchase")
+    private val incomeWords = listOf("واریز", "دریافت", "افزایش اعتبار", "deposit", "credit", "received")
+    private val knownBanks = listOf(
+        "شهر", "ملت", "پاسارگاد", "سامان", "ملی", "تجارت", "صادرات", "پارسیان", "کشاورزی", "مسکن", "رفاه",
+        "سپه", "مهر", "ایران زمین", "اقتصاد نوین", "پست بانک", "آینده", "سرمایه", "گردشگری", "انصار",
+        "کارآفرین", "خاورمیانه", "توسعه تعاون",
+    ).sortedByDescending { it.length }
+    private val bankName = Regex("""بانک\s+(?:قرض\s*الحسنه\s+)?(${knownBanks.joinToString("|")})(?![\u0600-\u06FF])""")
+
+    /** A number, an optional "هزار", and an optional currency word. Group 1 is the number, 2 "هزار", 3 the currency. */
+    private val numberWithUnit = Regex(
+        """(?<![\d/.])(\d{1,3}(?:[,٬]\d{3})+|\d+)(?![\d/:])\s*(هزار\s*)?(ریال|تومان|تومن)?"""
+    )
+    private val labeledAmount = Regex("""(?:مبلغ|amount)(?:\s+تراکنش)?\s*[:：]?\s*""" + numberWithUnit.pattern, RegexOption.IGNORE_CASE)
+    private val balanceLabel = Regex("""(?:موجودی|مانده)(?:\s+حساب)?\s*[:：]?\s*""" + numberWithUnit.pattern)
+    private val dateOrTime = Regex("""\d{4}/\d{1,2}/\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?""")
     private val jalaliDate = Regex("""(\d{4})/(\d{1,2})/(\d{1,2})""")
     private val jalaliMonthDays = intArrayOf(31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29)
     private val gregorianMonthDays = intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 
-    /** Returns the transaction and its dedupe key, or null when the text is not a bank movement. */
-    fun parse(body: String, timestamp: Long): Pair<Tx, String>? {
+    private fun normalizeText(text: String): String =
+        normalizeDigits(text).replace('\u064A', '\u06CC').replace('\u0643', '\u06A9').replace('\u200C', ' ')
+
+    /**
+     * Returns the transaction and its dedupe key, or null when the text is not a bank movement.
+     * A message that contains one of the ignored words is skipped.
+     */
+    fun parse(body: String, timestamp: Long, ignored: List<String> = emptyList()): Pair<Tx, String>? {
         // Banks often write Arabic yeh and kaf (ي, ك), while the keywords use Persian ones (ی, ک)
-        val text = normalizeDigits(body).replace('\u064A', '\u06CC').replace('\u0643', '\u06A9')
+        val text = normalizeText(body)
+        val ignoredHit = ignored.firstOrNull { it.isNotBlank() && text.contains(normalizeText(it.trim()), ignoreCase = true) }
+        if (ignoredHit != null) {
+            AppLog.debug("sms skipped, ignored word '$ignoredHit': " + body.take(60))
+            return null
+        }
         val type = when {
             expenseWords.any { text.contains(it, ignoreCase = true) } -> TxType.EXPENSE
             incomeWords.any { text.contains(it, ignoreCase = true) } -> TxType.INCOME
@@ -48,8 +68,14 @@ object SmsParser {
                 return null
             }
         }
+        val bank = detectBank(text)
+        val balance = findBalance(text)
+        if (bank == null && balance == null) {
+            AppLog.debug("sms skipped, not from a bank: " + body.take(60))
+            return null
+        }
         val amount = findAmount(text)
-        if (amount == null) {
+        if (amount == null || amount <= 0) {
             AppLog.debug("sms skipped, no readable amount: " + body.take(60))
             return null
         }
@@ -58,32 +84,47 @@ object SmsParser {
             date = jalaliToMillis(text) ?: timestamp,
             amount = amount,
             type = type,
-            category = "سایر",
+            category = Categories.guess(text, type),
             description = body.trim().take(200),
-            source = "پیامک",
-            balance = findBalance(text),
-            account = detectBank(text) ?: DEFAULT_ACCOUNT,
+            source = SOURCE_SMS,
+            balance = balance,
+            account = bank ?: DEFAULT_ACCOUNT,
         )
         AppLog.debug("sms parsed: $type $amount ${tx.account} balance=${tx.balance}")
         return tx to ("sms:" + sha256(body))
     }
 
+    /** The amount after a label such as "مبلغ" when there is one, else the first figure with a currency word. */
     private fun findAmount(text: String): Long? {
-        val raw = labeledAmount.find(text)?.groupValues?.get(1)
-            ?: anyAmount.find(text)?.value
-            ?: return null
-        return toNumber(raw)
+        val cleaned = text.replace(dateOrTime, " ")
+        labeledAmount.find(cleaned)?.let { m -> amountToman(m)?.let { return it } }
+        val figures = numberWithUnit.findAll(cleaned).toList()
+        figures.firstOrNull { it.groupValues[3].isNotEmpty() }?.let { m -> amountToman(m)?.let { return it } }
+        return null
     }
 
     private fun findBalance(text: String): Long? =
-        balancePattern.find(text)?.groupValues?.get(1)?.let { toNumber(it) }
+        balanceLabel.find(text.replace(dateOrTime, " "))?.let { amountToman(it) }
 
-    private fun toNumber(raw: String): Long? =
-        raw.substringBefore('.').filter { it.isDigit() }.toLongOrNull()
+    /** Turns one figure into toman. Rial is the banks' usual unit and the default, so it is divided by ten. */
+    private fun amountToman(match: MatchResult): Long? {
+        val printed = match.groupValues[1]
+        val digits = printed.filter { it.isDigit() }
+        // Card, account and reference numbers are long and have no separators, so they are not amounts
+        if (digits.isEmpty() || (digits.length >= 9 && !printed.contains(',') && !printed.contains('٬'))) return null
+        var value = digits.toLongOrNull() ?: return null
+        if (match.groupValues[2].isNotEmpty()) {
+            value = try { Math.multiplyExact(value, 1000L) } catch (_: ArithmeticException) { return null }
+        }
+        return when (match.groupValues[3]) {
+            "تومان", "تومن" -> value
+            else -> value / 10
+        }
+    }
 
-    /** Finds the bank named in the SMS, for example "بانک شهر". */
+    /** Finds the bank named in the SMS, for example "بانک شهر". Only known bank names count. */
     fun detectBank(text: String): String? =
-        bankPattern.find(text)?.groupValues?.get(1)?.let { "بانک $it" }
+        bankName.find(text)?.groupValues?.get(1)?.let { "بانک $it" }
 
     /** Reads a Jalali date such as 1405/09/19 and returns it as local midnight in milliseconds, or null. */
     fun jalaliToMillis(text: String): Long? {
@@ -147,7 +188,8 @@ class SmsReceiver : BroadcastReceiver() {
         messages.groupBy { it.originatingAddress }.values.forEach { parts ->
             val body = parts.joinToString("") { it.messageBody.orEmpty() }
             try {
-                SmsParser.parse(body, parts.first().timestampMillis)?.let { (tx, key) -> db.insert(tx, key) }
+                SmsParser.parse(body, parts.first().timestampMillis, db.ignoredWords())
+                    ?.let { (tx, key) -> db.insert(tx, key) }
             } catch (e: Exception) {
                 AppLog.error("sms receive failed", e)
             }
@@ -158,6 +200,7 @@ class SmsReceiver : BroadcastReceiver() {
 /** Reads the SMS inbox and stores the bank messages. Needs READ_SMS. Returns how many were added. */
 fun importInbox(context: Context): Int {
     val db = LedgerDb.get(context)
+    val ignored = db.ignoredWords()
     var added = 0
     try {
         context.contentResolver.query(
@@ -167,7 +210,7 @@ fun importInbox(context: Context): Int {
         )?.use { c ->
             val parsed = mutableListOf<Pair<Tx, String>>()
             while (c.moveToNext()) {
-                SmsParser.parse(c.getString(0).orEmpty(), c.getLong(1))?.let { parsed += it }
+                SmsParser.parse(c.getString(0).orEmpty(), c.getLong(1), ignored)?.let { parsed += it }
             }
             // The inbox comes newest first; insert oldest first so ids follow the order of the messages
             for ((tx, key) in parsed.asReversed()) {

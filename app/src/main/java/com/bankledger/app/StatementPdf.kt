@@ -80,12 +80,12 @@ object StatementPdf {
             val tx = Tx(
                 id = 0,
                 date = isoToMillis(day),
-                amount = value,
+                amount = value / 10,
                 type = if (isExpense) TxType.EXPENSE else TxType.INCOME,
                 category = "سایر",
                 description = "تراکنش ${row.txId}",
                 source = "صورت‌حساب",
-                balance = solved[3],
+                balance = solved[3] / 10,
                 account = account,
             )
             if (db.insert(tx, "pdf:${row.txId}")) added++ else duplicates++

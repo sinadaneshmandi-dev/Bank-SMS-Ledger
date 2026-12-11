@@ -46,6 +46,40 @@ object Xlsx {
         }
     }
 
+    /** Writes several sheets, each a list of rows. The first row of each is its header. Names are at most 31 characters. */
+    fun writeBook(sheets: List<Pair<String, List<List<Any>>>>, out: OutputStream) {
+        val extraTypes = sheets.indices.drop(1).joinToString("") { i ->
+            "<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" " +
+                "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        }
+        val sheetTags = sheets.mapIndexed { i, (name, _) ->
+            "<sheet name=\"${escape(name.take(31))}\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>"
+        }.joinToString("")
+        val relations = sheets.indices.drop(1).joinToString("") { i ->
+            "<Relationship Id=\"rId${i + 1}\" " +
+                "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" " +
+                "Target=\"worksheets/sheet${i + 1}.xml\"/>"
+        }
+        ZipOutputStream(out).use { zip ->
+            fun add(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            add("[Content_Types].xml", CONTENT_TYPES.replace("</Types>", extraTypes + "</Types>"))
+            add("_rels/.rels", ROOT_RELS)
+            add(
+                "xl/workbook.xml",
+                WORKBOOK.replace(
+                    "<sheets><sheet name=\"Report\" sheetId=\"1\" r:id=\"rId1\"/></sheets>",
+                    "<sheets>$sheetTags</sheets>",
+                ),
+            )
+            add("xl/_rels/workbook.xml.rels", WORKBOOK_RELS.replace("</Relationships>", relations + "</Relationships>"))
+            sheets.forEachIndexed { i, (_, rows) -> add("xl/worksheets/sheet${i + 1}.xml", sheetXml(rows)) }
+        }
+    }
+
     private fun toTransaction(row: Map<Int, String>, account: String): Pair<Tx, String>? {
         val date = parseDate(row[0].orEmpty()) ?: return null
         val amount = row[2]?.let { parseAmount(it) } ?: return null

@@ -9,7 +9,12 @@ import android.database.sqlite.SQLiteOpenHelper
 enum class TxType { INCOME, EXPENSE }
 
 const val DEFAULT_ACCOUNT = "حساب اصلی"
+const val SOURCE_SMS = "پیامک"
+const val SOURCE_PDF = "صورت‌حساب"
+const val SOURCE_MANUAL = "دستی"
+const val SOURCE_EXCEL = "اکسل"
 
+/** Amounts are stored in toman (تومان). Rial figures from the banks are divided by ten on the way in. */
 data class Tx(
     val id: Long,
     val date: Long,
@@ -20,10 +25,11 @@ data class Tx(
     val source: String,
     val balance: Long? = null,
     val account: String = DEFAULT_ACCOUNT,
+    val key: String? = null,
 )
 
 class LedgerDb private constructor(context: Context) :
-    SQLiteOpenHelper(context, "ledger.db", null, 2) {
+    SQLiteOpenHelper(context, "ledger.db", null, 4) {
 
     companion object {
         @Volatile
@@ -49,7 +55,15 @@ class LedgerDb private constructor(context: Context) :
                 "balance INTEGER, " +
                 "account TEXT NOT NULL DEFAULT '$DEFAULT_ACCOUNT')"
         )
-        db.execSQL("CREATE TABLE account (name TEXT PRIMARY KEY, bank TEXT)")
+        createTables(db)
+    }
+
+    private fun createTables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS account (name TEXT PRIMARY KEY, bank TEXT)")
+        // Keys of messages the user deleted, so they are not read again
+        db.execSQL("CREATE TABLE IF NOT EXISTS skip (dedupe_key TEXT PRIMARY KEY)")
+        // Words that make a message be skipped
+        db.execSQL("CREATE TABLE IF NOT EXISTS ignore_word (word TEXT PRIMARY KEY)")
         db.execSQL("INSERT OR IGNORE INTO account (name) VALUES ('$DEFAULT_ACCOUNT')")
     }
 
@@ -62,12 +76,18 @@ class LedgerDb private constructor(context: Context) :
         if ("account" !in existing) {
             db.execSQL("ALTER TABLE tx ADD COLUMN account TEXT NOT NULL DEFAULT '$DEFAULT_ACCOUNT'")
         }
-        db.execSQL("CREATE TABLE IF NOT EXISTS account (name TEXT PRIMARY KEY, bank TEXT)")
-        db.execSQL("INSERT OR IGNORE INTO account (name) VALUES ('$DEFAULT_ACCOUNT')")
+        createTables(db)
+        if (oldVersion < 4) {
+            // All previous app entries used rial. Convert to toman. Old SMS imports were too permissive,
+            // so mark those for review until a stricter inbox parse can replace them.
+            db.execSQL("UPDATE tx SET amount = amount / 10, balance = CASE WHEN balance IS NULL THEN NULL ELSE balance / 10 END")
+            db.execSQL("UPDATE tx SET category = '${Categories.REVIEW}' WHERE source = '$SOURCE_SMS'")
+        }
     }
 
-    /** Stores the transaction. Returns false when a transaction with the same key already exists. */
+    /** Stores the transaction. Returns false when it already exists, or the user deleted it before. */
     fun insert(tx: Tx, key: String?): Boolean {
+        if (key != null && isSkipped(key)) return false
         ensureAccount(tx.account)
         val values = ContentValues().apply {
             put("date", tx.date)
@@ -81,7 +101,34 @@ class LedgerDb private constructor(context: Context) :
             put("account", tx.account)
         }
         val id = writableDatabase.insertWithOnConflict("tx", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-        return id != -1L
+        if (id != -1L) return true
+        // A new strict SMS parse can repair a legacy row marked for review, without overwriting user edits.
+        if (key != null && tx.source == SOURCE_SMS) {
+            val updated = writableDatabase.update(
+                "tx", values,
+                "dedupe_key = ? AND category = ? AND source = ?",
+                arrayOf(key, Categories.REVIEW, SOURCE_SMS),
+            )
+            if (updated > 0) {
+                AppLog.info("legacy SMS corrected from inbox: $key")
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Saves the changes to a transaction, found by its id. */
+    fun update(tx: Tx) {
+        ensureAccount(tx.account)
+        val values = ContentValues().apply {
+            put("date", tx.date)
+            put("amount", tx.amount)
+            put("type", tx.type.name)
+            put("category", tx.category)
+            put("description", tx.description)
+            put("account", tx.account)
+        }
+        writableDatabase.update("tx", values, "id = ?", arrayOf(tx.id.toString()))
     }
 
     /** All transactions, newest first, or one account's when account is not null. */
@@ -109,9 +156,34 @@ class LedgerDb private constructor(context: Context) :
         return clean
     }
 
+    /** Deletes the transaction. A message it came from is remembered, so it is not read again. */
     fun delete(id: Long) {
+        val key = readableDatabase.query("tx", arrayOf("dedupe_key"), "id = ?", arrayOf(id.toString()), null, null, null)
+            .use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+        if (key != null) {
+            writableDatabase.execSQL("INSERT OR IGNORE INTO skip (dedupe_key) VALUES (?)", arrayOf<Any>(key))
+        }
         writableDatabase.delete("tx", "id = ?", arrayOf(id.toString()))
     }
+
+    fun ignoredWords(): List<String> =
+        readableDatabase.rawQuery("SELECT word FROM ignore_word ORDER BY word", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+
+    fun addIgnoredWord(word: String) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return
+        val values = ContentValues().apply { put("word", clean) }
+        writableDatabase.insertWithOnConflict("ignore_word", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun removeIgnoredWord(word: String) {
+        writableDatabase.delete("ignore_word", "word = ?", arrayOf(word))
+    }
+
+    private fun isSkipped(key: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM skip WHERE dedupe_key = ?", arrayOf(key)).use { it.moveToFirst() }
 
     private fun readAll(c: Cursor): List<Tx> {
         val out = mutableListOf<Tx>()
@@ -126,19 +198,20 @@ class LedgerDb private constructor(context: Context) :
                 source = c.getString(c.getColumnIndexOrThrow("source")),
                 balance = c.getColumnIndexOrThrow("balance").let { if (c.isNull(it)) null else c.getLong(it) },
                 account = c.getString(c.getColumnIndexOrThrow("account")),
+                key = c.getColumnIndexOrThrow("dedupe_key").let { if (c.isNull(it)) null else c.getString(it) },
             )
         }
         return out
     }
 }
 
-
 /**
  * Balance of one account: its newest printed balance plus every movement after it.
  * An account with no printed balance starts from zero, so its balance is the sum of its movements.
  */
 fun accountBalance(txs: List<Tx>): Long {
-    val ordered = txs.sortedWith(compareBy<Tx>({ it.date }, { it.id }))
+    val ordered = txs.filter { it.category != Categories.REVIEW }
+        .sortedWith(compareBy<Tx>({ it.date }, { it.id }))
     val anchor = ordered.indexOfLast { it.balance != null }
     var balance = if (anchor >= 0) ordered[anchor].balance ?: 0L else 0L
     for (tx in ordered.drop(anchor + 1)) {
