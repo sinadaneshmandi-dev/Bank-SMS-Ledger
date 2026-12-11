@@ -94,7 +94,7 @@ class LedgerDb private constructor(context: Context) :
     }
 
     fun accountNames(): List<String> =
-        readableDatabase.rawQuery("SELECT name FROM account ORDER BY name", null).use { c ->
+        readableDatabase.rawQuery("SELECT name FROM account WHERE name != ? ORDER BY name", arrayOf(DEFAULT_ACCOUNT)).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
 

@@ -22,6 +22,7 @@ from ledger import (
     category_report,
     export_pdf,
     export_xlsx,
+    import_statement_pdf,
     import_xlsx,
     log,
     log_path,
@@ -150,6 +151,7 @@ class App(tk.Tk):
         actions.add_command(label=shape("افزودن تراکنش"), command=self.add_transaction)
         actions.add_command(label=shape("افزودن حساب"), command=self.add_account)
         actions.add_command(label=shape("درج از فایل اکسل"), command=self.import_excel)
+        actions.add_command(label=shape("درج از PDF صورت‌حساب"), command=self.import_pdf)
         actions.add_command(label=shape("وارد کردن متن پیامک‌های بانکی"), command=self.import_sms)
         actions.add_separator()
         actions.add_command(label=shape("حذف تراکنش انتخاب‌شده"), command=self.delete_selected)
@@ -185,6 +187,7 @@ class App(tk.Tk):
         for label, command in [
             ("افزودن تراکنش", self.add_transaction),
             ("درج از فایل اکسل", self.import_excel),
+            ("درج از PDF صورت‌حساب", self.import_pdf),
             ("پیامک‌های بانکی", self.import_sms),
             ("حذف انتخاب‌شده", self.delete_selected),
         ]:
@@ -210,7 +213,6 @@ class App(tk.Tk):
         self.balance_value = self._card(cards, "موجودی حساب (آخرین پیامک)", BALANCE_COLOR)
         self.income_value = self._card(cards, "درآمد این ماه", INCOME_COLOR)
         self.expense_value = self._card(cards, "هزینه این ماه", EXPENSE_COLOR)
-        self.net_value = self._card(cards, "مانده این ماه", TEXT)
 
         self.notebook = ttk.Notebook(main)
         self.notebook.pack(fill="both", expand=True)
@@ -296,7 +298,6 @@ class App(tk.Tk):
         self.balance_value.config(text="—" if balance is None else shape(f"{balance:,} ریال"))
         self.income_value.config(text=f"{income:,}")
         self.expense_value.config(text=f"{expense:,}")
-        self.net_value.config(text=f"{income - expense:,}")
 
     # ---------- dialogs ----------
 
@@ -383,6 +384,29 @@ class App(tk.Tk):
         self._refresh_accounts()
         self.refresh()
         messagebox.showinfo(shape("انجام شد"), shape(f"{added} تراکنش از اکسل اضافه شد"))
+
+    def import_pdf(self):
+        account = self.selected_account()
+        if account is None:
+            messagebox.showwarning(shape("حساب"), shape("اول یک حساب را از فهرست کنار صفحه انتخاب کنید."))
+            return
+        path = filedialog.askopenfilename(filetypes=[("PDF", "*.pdf")])
+        if not path:
+            return
+        try:
+            added, duplicates, skipped, breaks = import_statement_pdf(self.ledger, path, account)
+        except Exception as exc:
+            log.exception("pdf import failed: %s", exc)
+            messagebox.showerror(shape("خطا"), shape("صورت‌حساب خوانده نشد:") + f"\n{exc}")
+            return
+        self._refresh_accounts()
+        self.refresh()
+        lines = [f"{added} تراکنش اضافه شد، {duplicates} تراکنش از قبل بود."]
+        if skipped:
+            lines.append(f"{skipped} ردیف خوانده نشد و کنار گذاشته شد.")
+        if breaks:
+            lines.append(f"در {breaks} جا زنجیره موجودی جور درنمی‌آید؛ لاگ را ببینید.")
+        messagebox.showinfo(shape("انجام شد"), "\n".join(shape(line) for line in lines))
 
     def import_sms(self):
         dialog = tk.Toplevel(self, bg=BG)

@@ -325,10 +325,7 @@ private fun SummaryCards(txs: List<Tx>) {
     val expense = txs.filter { it.type == TxType.EXPENSE && Fmt.month(it.date) == thisMonth }.sumOf { it.amount }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SummaryCard("موجودی حساب (آخرین پیامک)", balance?.let { Fmt.money(it) } ?: "—", BalanceColor, Modifier.weight(1f))
-            SummaryCard("مانده این ماه", Fmt.money(income - expense), TextColor, Modifier.weight(1f))
-        }
+        SummaryCard("موجودی حساب (آخرین پیامک)", balance?.let { Fmt.money(it) } ?: "—", BalanceColor, Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SummaryCard("درآمد این ماه", Fmt.money(income), IncomeColor, Modifier.weight(1f))
             SummaryCard("هزینه این ماه", Fmt.money(expense), ExpenseColor, Modifier.weight(1f))
