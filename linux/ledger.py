@@ -32,16 +32,43 @@ FONT_CANDIDATES = [
 ]
 
 DEFAULT_ACCOUNT = "حساب اصلی"
+SOURCE_SMS = "پیامک"
+SOURCE_PDF = "صورت‌حساب"
+SOURCE_MANUAL = "دستی"
+SOURCE_EXCEL = "اکسل"
 
 INCOME = "INCOME"
 EXPENSE = "EXPENSE"
 
-EXPENSE_WORDS = ["برداشت", "خرید", "پرداخت", "withdraw", "debit", "purchase"]
-INCOME_WORDS = ["واریز", "دریافت", "deposit", "credit", "received"]
-LABELED_AMOUNT = re.compile(r"(?:مبلغ|amount)\D{0,20}?(\d[\d,٬.]*)", re.IGNORECASE)
-ANY_AMOUNT = re.compile(r"\d[\d,٬]*\d")
-BALANCE = re.compile(r"(?:موجودی|مانده)\D{0,20}?(\d[\d,٬]*)")
-BANK_NAME = re.compile(r"بانک\s+([آ-یA-Za-z]{2,20})")
+REVIEW = "نیازمند بازبینی"
+OTHER = "سایر"
+TRANSFER = "انتقال"
+FEE = "کارمزد"
+BILLS = "قبوض"
+INTERNET = "اینترنت و موبایل"
+FOOD = "خوراک و دارو"
+SHOPPING = "خرید"
+SALARY = "حقوق"
+OTHER_INCOME = "درآمد دیگر"
+CATEGORIES = [OTHER, FOOD, SHOPPING, BILLS, INTERNET, FEE, TRANSFER, SALARY, OTHER_INCOME]
+
+EXPENSE_WORDS = ["برداشت", "خرید", "پرداخت", "کاهش اعتبار", "withdraw", "debit", "purchase"]
+INCOME_WORDS = ["واریز", "دریافت", "افزایش اعتبار", "deposit", "credit", "received"]
+KNOWN_BANKS = [
+    "شهر", "ملت", "پاسارگاد", "سامان", "ملی", "تجارت", "صادرات", "پارسیان", "کشاورزی", "مسکن", "رفاه",
+    "سپه", "مهر", "ایران زمین", "اقتصاد نوین", "پست بانک", "آینده", "سرمایه", "گردشگری", "انصار",
+    "کارآفرین", "خاورمیانه", "توسعه تعاون",
+]
+NUMBER_WITH_UNIT = re.compile(
+    r"(?<![\d/.])(\d{1,3}(?:[,٬]\d{3})+|\d+)(?![\d/:])\s*(هزار\s*)?(ریال|تومان|تومن)?"
+)
+LABELED_AMOUNT = re.compile(r"(?:مبلغ|amount)(?:\s+تراکنش)?\s*[:：]?\s*" + NUMBER_WITH_UNIT.pattern, re.IGNORECASE)
+BALANCE = re.compile(r"(?:موجودی|مانده)(?:\s+حساب)?\s*[:：]?\s*" + NUMBER_WITH_UNIT.pattern)
+DATE_OR_TIME = re.compile(r"\d{4}/\d{1,2}/\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?")
+BANK_NAME = re.compile(
+    r"بانک\s+(?:قرض\s*الحسنه\s+)?(" + "|".join(re.escape(name) for name in sorted(KNOWN_BANKS, key=len, reverse=True)) + r")(?![\u0600-\u06ff])"
+)
+
 
 _DIGIT_MAP = {
     **{0x6F0 + i: str(i) for i in range(10)},
@@ -82,13 +109,14 @@ log = setup_logging()
 class Tx:
     id: int
     day: str  # YYYY-MM-DD
-    amount: int
+    amount: int  # toman
     type: str
     category: str
     description: str
     source: str
     balance: int | None = None  # account balance printed in the SMS, when there is one
     account: str = DEFAULT_ACCOUNT
+    key: str | None = None
 
 
 @dataclass
@@ -96,6 +124,9 @@ class Report:
     title: str
     header: list
     rows: list
+    pie: list | None = None
+    bars: list | None = None
+    income_pie: list | None = None
 
     def table(self):
         return [self.header] + self.rows
@@ -112,6 +143,11 @@ def normalize_digits(text):
     return text.translate(_DIGIT_MAP)
 
 
+def normalize_text(text):
+    """Normalizes Persian/Arabic variants and zero-width separators for matching."""
+    return normalize_digits(text).translate(_LETTER_MAP).replace("\u200c", " ")
+
+
 def to_amount(text):
     """Keeps only the digits, so '1,250,000' becomes 1250000. Returns None when there are none."""
     digits = "".join(ch for ch in normalize_digits(text) if ch.isdigit())
@@ -119,6 +155,8 @@ def to_amount(text):
 
 
 class Ledger:
+    DB_VERSION = 2
+
     def __init__(self, path=DB_PATH):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path)
@@ -135,33 +173,60 @@ class Ledger:
             "balance INTEGER, "
             "account TEXT NOT NULL DEFAULT 'حساب اصلی')"
         )
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS account (name TEXT PRIMARY KEY, bank TEXT)"
-        )
-        # Databases created by an older version need the newer columns
+        self.conn.execute("CREATE TABLE IF NOT EXISTS account (name TEXT PRIMARY KEY, bank TEXT)")
         columns = [row[1] for row in self.conn.execute("PRAGMA table_info(tx)")]
         if "balance" not in columns:
             self.conn.execute("ALTER TABLE tx ADD COLUMN balance INTEGER")
         if "account" not in columns:
             self.conn.execute("ALTER TABLE tx ADD COLUMN account TEXT NOT NULL DEFAULT 'حساب اصلی'")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS skip (dedupe_key TEXT PRIMARY KEY)")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS ignore_word (word TEXT PRIMARY KEY)")
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < self.DB_VERSION:
+            # Earlier releases stored rial. Old SMS imports are held for review until strict parsing can repair them.
+            self.conn.execute("UPDATE tx SET amount = amount / 10, balance = CASE WHEN balance IS NULL THEN NULL ELSE balance / 10 END")
+            self.conn.execute("UPDATE tx SET category = ? WHERE source = ?", (REVIEW, SOURCE_SMS))
+            self.conn.execute(f"PRAGMA user_version = {self.DB_VERSION}")
         self.conn.execute("INSERT OR IGNORE INTO account (name) VALUES (?)", (DEFAULT_ACCOUNT,))
         self.conn.commit()
 
     def insert(self, tx, key=None):
-        """Stores the transaction. Returns False when a transaction with the same key already exists."""
+        """Stores a transaction; deleted SMS keys stay skipped, and strict parsing repairs review rows only."""
         self.ensure_account(tx.account)
+        if key and self.is_skipped(key):
+            return False
         cursor = self.conn.execute(
             "INSERT OR IGNORE INTO tx "
             "(day, amount, type, category, description, source, dedupe_key, balance, account) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.source, key, tx.balance, tx.account),
         )
+        if cursor.rowcount == 1:
+            self.conn.commit()
+            return True
+        if key and tx.source == SOURCE_SMS:
+            repaired = self.conn.execute(
+                "UPDATE tx SET day = ?, amount = ?, type = ?, category = ?, description = ?, balance = ?, account = ? "
+                "WHERE dedupe_key = ? AND category = ? AND source = ?",
+                (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.balance, tx.account, key, REVIEW, SOURCE_SMS),
+            )
+            if repaired.rowcount:
+                self.conn.commit()
+                return True
         self.conn.commit()
-        return cursor.rowcount == 1
+        return False
+
+    def update(self, tx):
+        self.ensure_account(tx.account)
+        self.conn.execute(
+            "UPDATE tx SET day = ?, amount = ?, type = ?, category = ?, description = ?, account = ? WHERE id = ?",
+            (tx.day, tx.amount, tx.type, tx.category, tx.description, tx.account, tx.id),
+        )
+        self.conn.commit()
 
     def all(self, account=None):
         """All transactions, newest first, or only one account's when account is given."""
-        query = "SELECT id, day, amount, type, category, description, source, balance, account FROM tx"
+        query = "SELECT id, day, amount, type, category, description, source, balance, account, dedupe_key FROM tx"
         params = ()
         if account:
             query += " WHERE account = ?"
@@ -181,10 +246,28 @@ class Ledger:
         self.conn.commit()
         return name
 
+    def is_skipped(self, key):
+        return self.conn.execute("SELECT 1 FROM skip WHERE dedupe_key = ?", (key,)).fetchone() is not None
+
     def delete(self, tx_id):
+        row = self.conn.execute("SELECT dedupe_key FROM tx WHERE id = ?", (tx_id,)).fetchone()
+        if row and row[0]:
+            self.conn.execute("INSERT OR IGNORE INTO skip (dedupe_key) VALUES (?)", (row[0],))
         self.conn.execute("DELETE FROM tx WHERE id = ?", (tx_id,))
         self.conn.commit()
 
+    def ignored_words(self):
+        return [row[0] for row in self.conn.execute("SELECT word FROM ignore_word ORDER BY word")]
+
+    def add_ignored_word(self, word):
+        word = (word or "").strip()
+        if word:
+            self.conn.execute("INSERT OR IGNORE INTO ignore_word (word) VALUES (?)", (word,))
+            self.conn.commit()
+
+    def remove_ignored_word(self, word):
+        self.conn.execute("DELETE FROM ignore_word WHERE word = ?", (word,))
+        self.conn.commit()
 
 
 JALALI_MONTH_DAYS = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29]
@@ -235,19 +318,43 @@ def jalali_text_to_iso(text):
 
 
 def detect_bank(text):
-    """Finds the bank name written in the SMS ("بانک شهر") and returns it, or None."""
-    match = BANK_NAME.search(text)
+    """Finds a recognized bank name written in the SMS and returns it, or None."""
+    match = BANK_NAME.search(normalize_text(text))
     return f"بانک {match.group(1)}" if match else None
 
 
-def parse_sms(body, day, account=None):
-    """Turns a bank SMS into a transaction and its dedupe key, or None when it is not a bank movement.
+def guess_category(text, kind):
+    """Guesses a useful category from the bank description; users can change it later."""
+    normalized = normalize_text(text)
+    rules = [
+        (TRANSFER, ("انتقال", "افزایش اعتبار", "کاهش اعتبار")),
+        (FEE, ("کارمزد",)),
+        (BILLS, ("قبض", "آب", "برق", "گاز")),
+        (INTERNET, ("اینترنت", "شارژ", "سیم کارت", "اپراتور", "ارتباطات", "بسته ماهانه")),
+        (FOOD, ("مارکت", "سوپر", "نانوایی", "میوه", "کافه", "رستوران", "غذا", "داروخانه", "شیرینی", "لبنیات", "نان")),
+        (SHOPPING, ("خرید", "پوشاک", "آرایشی", "لوازم", "کالا", "فروشگاه", "بازارچه")),
+    ]
+    for category, words in rules:
+        if any(word in normalized for word in words):
+            return category
+    if kind == INCOME:
+        return SALARY if "حقوق" in normalized else OTHER_INCOME
+    return OTHER
 
-    The account is the one given, else the bank named in the SMS, else the default account.
-    """
-    # Banks often write Arabic yeh and kaf (ي, ك), while the keywords use Persian ones (ی, ک)
-    text = normalize_digits(body).translate(_LETTER_MAP)
-    lower = text.lower()
+
+def countable(txs):
+    """Movement between a user's accounts and legacy items awaiting review do not count as income or expense."""
+    return [tx for tx in txs if tx.category not in (TRANSFER, REVIEW)]
+
+
+def parse_sms(body, day, account=None, ignored_words=()):
+    """Returns a strict bank SMS transaction in toman, and its stable dedupe key, or None."""
+    text = normalize_text(body)
+    lower = text.casefold()
+    ignored = next((word for word in ignored_words if normalize_text(word).casefold() in lower), None)
+    if ignored:
+        log.debug("sms skipped, ignored word %r: %s", ignored, body.strip()[:80])
+        return None
     if any(word in lower for word in EXPENSE_WORDS):
         kind = EXPENSE
     elif any(word in lower for word in INCOME_WORDS):
@@ -255,35 +362,60 @@ def parse_sms(body, day, account=None):
     else:
         log.debug("sms skipped, no debit or credit keyword: %s", body.strip()[:80])
         return None
-    amount = find_amount(text)
-    if amount is None:
-        log.debug("sms skipped, no readable amount: %s", body.strip()[:80])
+
+    bank = detect_bank(text)
+    balance = find_balance(text)
+    if bank is None and balance is None:
+        log.debug("sms skipped, not recognized as a bank message: %s", body.strip()[:80])
         return None
+    amount = find_amount(text)
+    if amount is None or amount <= 0:
+        log.debug("sms skipped, no reliable amount: %s", body.strip()[:80])
+        return None
+
     key = "sms:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
     sms_day = jalali_text_to_iso(text) or day
-    sms_account = account or detect_bank(text) or DEFAULT_ACCOUNT
-    return (
-        Tx(0, sms_day, amount, kind, "سایر", body.strip()[:200], "پیامک", find_balance(text), sms_account),
-        key,
+    sms_account = account or bank or DEFAULT_ACCOUNT
+    tx = Tx(
+        0, sms_day, amount, kind, guess_category(text, kind), body.strip()[:200], SOURCE_SMS, balance, sms_account
     )
+    return tx, key
+
+
+def amount_toman(match):
+    """Parses one labeled or unit-bearing amount; Rial is the default bank unit."""
+    printed = match.group(1)
+    digits = "".join(ch for ch in printed if ch.isdigit())
+    if not digits or (len(digits) >= 9 and "," not in printed and "٬" not in printed):
+        return None
+    value = int(digits)
+    if match.group(2):
+        value *= 1000
+    if match.group(3) in ("تومان", "تومن"):
+        return value
+    return value // 10
 
 
 def find_balance(text):
-    """Returns the account balance printed in the SMS (موجودی or مانده), or None."""
-    match = BALANCE.search(text)
-    return to_amount(match.group(1)) if match else None
+    """Returns the account balance printed in the SMS (موجودی or مانده), in toman."""
+    match = BALANCE.search(DATE_OR_TIME.sub(" ", text))
+    return amount_toman(match) if match else None
 
 
 def find_amount(text):
-    labeled = LABELED_AMOUNT.search(text)
+    """Uses an explicit amount label or currency unit; unrelated reference numbers are never guessed."""
+    cleaned = DATE_OR_TIME.sub(" ", text)
+    labeled = LABELED_AMOUNT.search(cleaned)
     if labeled:
-        raw = labeled.group(1)
-    else:
-        match = ANY_AMOUNT.search(text)
-        if not match:
-            return None
-        raw = match.group(0)
-    return to_amount(raw.split(".")[0])
+        amount = amount_toman(labeled)
+        if amount is not None:
+            return amount
+    for match in NUMBER_WITH_UNIT.finditer(cleaned):
+        if match.group(3):
+            amount = amount_toman(match)
+            if amount is not None:
+                return amount
+    return None
 
 
 def import_xlsx(ledger, path, account=None):
@@ -305,9 +437,9 @@ def _row_to_tx(row, account=None):
         return None
     type_text = str(cells[1] or "")
     kind = INCOME if ("درآمد" in type_text or "واریز" in type_text) else EXPENSE
-    category = str(cells[3] or "").strip() or "سایر"
     description = str(cells[4] or "")
-    tx = Tx(0, day, amount, kind, category, description, "اکسل", None, account or DEFAULT_ACCOUNT)
+    category = str(cells[3] or "").strip() or guess_category(description, kind)
+    tx = Tx(0, day, amount, kind, category, description, SOURCE_EXCEL, None, account or DEFAULT_ACCOUNT)
     return tx, f"xlsx:{day}:{kind}:{amount}:{description}"
 
 
@@ -334,7 +466,7 @@ def account_balance(txs):
 
     An account with no printed balance starts from zero, so its balance is the sum of its movements.
     """
-    ordered = sorted(txs, key=lambda tx: (tx.day, tx.id))
+    ordered = sorted((tx for tx in txs if tx.category != REVIEW), key=lambda tx: (tx.day, tx.id))
     anchor = max((index for index, tx in enumerate(ordered) if tx.balance is not None), default=None)
     balance = ordered[anchor].balance if anchor is not None else 0
     start = anchor + 1 if anchor is not None else 0
@@ -457,7 +589,7 @@ def import_statement_pdf(ledger, path, account):
         if amount == 0:
             skipped += 1
             continue
-        tx = Tx(0, row["day"], amount, kind, "سایر", f"تراکنش {row['tx_id']}", "صورت‌حساب", after, account)
+        tx = Tx(0, row["day"], amount // 10, kind, OTHER, f"تراکنش {row['tx_id']}", SOURCE_PDF, after // 10, account)
         if ledger.insert(tx, f"pdf:{row['tx_id']}"):
             added += 1
         else:
@@ -467,38 +599,111 @@ def import_statement_pdf(ledger, path, account):
     return added, duplicates, skipped, breaks
 
 
+def excel_sheets(report):
+    sheets = [("Report", report.table())]
+    if report.pie:
+        sheets.append(("هزینه‌ها", [["دسته", "مبلغ (تومان)"]] + [[name, amount] for name, amount in report.pie]))
+    if report.income_pie:
+        sheets.append(("درآمدها", [["دسته", "مبلغ (تومان)"]] + [[name, amount] for name, amount in report.income_pie]))
+    if report.bars:
+        sheets.append(("ماهانه", [["ماه", "درآمد (تومان)", "هزینه (تومان)"]] + [list(row) for row in report.bars]))
+    return sheets
+
+
 def export_xlsx(report, path):
     workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Report"
-    for row in report.table():
-        sheet.append(list(row))
+    for index, (name, rows) in enumerate(excel_sheets(report)):
+        sheet = workbook.active if index == 0 else workbook.create_sheet()
+        sheet.title = name[:31]
+        for row in rows:
+            sheet.append(list(row))
+        sheet.freeze_panes = "A2"
+        if sheet.max_row > 1:
+            sheet.auto_filter.ref = sheet.dimensions
+        for column in sheet.columns:
+            letter = column[0].column_letter
+            width = min(60, max(12, max(len(str(cell.value or "")) for cell in column) + 2))
+            sheet.column_dimensions[letter].width = width
     workbook.save(path)
 
 
-def monthly_report(txs):
+def monthly_totals(txs):
     months = {}
-    for tx in txs:
+    for tx in countable(txs):
         income, expense = months.get(tx.day[:7], (0, 0))
         if tx.type == INCOME:
             income += tx.amount
         else:
             expense += tx.amount
         months[tx.day[:7]] = (income, expense)
-    rows = [
-        [month, income, expense, income - expense]
-        for month, (income, expense) in sorted(months.items(), reverse=True)
-    ]
-    return Report("گزارش ماهانه", ["ماه", "درآمد", "هزینه", "مانده"], rows)
+    return [(month, *months[month]) for month in sorted(months)]
+
+
+def category_totals(txs, month, kind):
+    totals = {}
+    for tx in countable(txs):
+        if tx.type == kind and (month is None or tx.day[:7] == month):
+            totals[tx.category] = totals.get(tx.category, 0) + tx.amount
+    return sorted(totals.items(), key=lambda item: item[1], reverse=True)
+
+
+def percent(part, total):
+    return "0%" if total == 0 else f"{100 * part / total:.0f}%"
+
+
+def monthly_report(txs):
+    months = monthly_totals(txs)
+    rows = [[month, income, expense, income - expense] for month, income, expense in reversed(months)]
+    return Report(
+        "گزارش ماهانه (تومان)", ["ماه", "درآمد", "هزینه", "مانده"], rows,
+        bars=[tuple(row) for row in months[-6:]],
+    )
 
 
 def category_report(txs, month):
-    totals = {}
-    for tx in txs:
-        if tx.type == EXPENSE and tx.day[:7] == month:
-            totals[tx.category] = totals.get(tx.category, 0) + tx.amount
-    rows = [[category, total] for category, total in sorted(totals.items(), key=lambda item: item[1], reverse=True)]
-    return Report(f"هزینه به تفکیک دسته - {month}", ["دسته", "مبلغ"], rows)
+    expenses = category_totals(txs, month, EXPENSE)
+    incomes = category_totals(txs, month, INCOME)
+    expense_total = sum(value for _, value in expenses)
+    income_total = sum(value for _, value in incomes)
+    rows = [["هزینه", name, value, percent(value, expense_total)] for name, value in expenses]
+    rows += [["درآمد", name, value, percent(value, income_total)] for name, value in incomes]
+    return Report(
+        f"درآمد و هزینه به تفکیک دسته - {month} (تومان)",
+        ["نوع", "دسته", "مبلغ", "درصد"], rows, pie=expenses, income_pie=incomes,
+    )
+
+
+def savings_report(txs):
+    current_month = date.today().strftime("%Y-%m")
+    full_months = [row for row in monthly_totals(txs) if row[0] < current_month][-3:]
+    if full_months:
+        average_income = sum(row[1] for row in full_months) // len(full_months)
+        average_expense = sum(row[2] for row in full_months) // len(full_months)
+    else:
+        average_income = average_expense = 0
+    buffer = average_income * 15 // 100
+    remainder = average_income - average_expense - buffer
+    suggested = max(0, remainder // 2)
+    if not full_months:
+        note = "برای پیشنهاد پس‌انداز، دست‌کم یک ماه کامل داده لازم است."
+    elif average_expense > average_income:
+        note = "هزینه‌ها از درآمد بیشتر است؛ فعلاً پس‌انداز پیشنهاد نمی‌شود."
+    elif remainder <= 0:
+        note = "درآمد با هزینه و حاشیه امن جور درنمی‌آید؛ اول هزینه‌ها را کم کنید."
+    else:
+        note = f"پیشنهاد تقریبی: ماهانه حدود {suggested:,} تومان کنار بگذارید؛ این تضمین نیست."
+    rows = [
+        ["میانگین درآمد ماهانه", average_income],
+        ["میانگین هزینه ماهانه", average_expense],
+        ["حاشیه امن (۱۵٪ درآمد)", buffer],
+        ["پیشنهاد پس‌انداز ماهانه", suggested],
+        [note, ""],
+    ]
+    current_expenses = category_totals(txs, current_month, EXPENSE)
+    return Report(
+        "برآورد پس‌انداز (تومان)", ["شرح", "مبلغ"], rows,
+        pie=current_expenses, bars=[tuple(row) for row in monthly_totals(txs)[-6:]],
+    )
 
 
 def all_report(txs):
@@ -506,7 +711,7 @@ def all_report(txs):
         [tx.day, tx.account, "درآمد" if tx.type == INCOME else "هزینه", tx.amount, tx.category, tx.description, tx.source]
         for tx in txs
     ]
-    return Report("همه تراکنش‌ها", ["تاریخ", "حساب", "نوع", "مبلغ", "دسته", "شرح", "منبع"], rows)
+    return Report("همه تراکنش‌ها (تومان)", ["تاریخ", "حساب", "نوع", "مبلغ", "دسته", "شرح", "منبع"], rows)
 
 
 def _font_name():
@@ -519,28 +724,122 @@ def _font_name():
 
 def shape(text):
     """Joins Persian letters and reorders the line right to left for display (PDF and Tk widgets)."""
-    return get_display(arabic_reshaper.reshape(text))
+    return get_display(arabic_reshaper.reshape(str(text)))
+
+
+def _draw_bars(pdf, bars, top, width, margin, font):
+    pdf.setFont(font, 11)
+    pdf.drawRightString(width - margin, top, shape("درآمد و هزینه ماهانه (تومان)"))
+    y = top - 18
+    pdf.setFont(font, 8)
+    pdf.setFillColorRGB(0.20, 0.83, 0.60)
+    pdf.rect(margin + 8, y - 2, 7, 7, stroke=0, fill=1)
+    pdf.drawString(margin + 19, y, shape("درآمد"))
+    pdf.setFillColorRGB(0.97, 0.44, 0.44)
+    pdf.rect(margin + 63, y - 2, 7, 7, stroke=0, fill=1)
+    pdf.drawString(margin + 74, y, shape("هزینه"))
+    plot_top, plot_bottom = y - 12, y - 112
+    left, right = margin + 38, width - margin
+    peak = max((max(income, expense) for _, income, expense in bars), default=1) or 1
+    slot = (right - left) / max(len(bars), 1)
+    pdf.setStrokeColorRGB(0.82, 0.84, 0.88)
+    for step in range(4):
+        line_y = plot_top - (plot_top - plot_bottom) * step / 3
+        pdf.line(left, line_y, right, line_y)
+    for index, (month, income, expense) in enumerate(bars):
+        center = left + slot * (index + 0.5)
+        bar_width = min(18, slot * 0.24)
+        income_height = (plot_top - plot_bottom) * income / peak
+        expense_height = (plot_top - plot_bottom) * expense / peak
+        pdf.setFillColorRGB(0.20, 0.83, 0.60)
+        pdf.rect(center - bar_width - 1, plot_bottom, bar_width, income_height, stroke=0, fill=1)
+        pdf.setFillColorRGB(0.97, 0.44, 0.44)
+        pdf.rect(center + 1, plot_bottom, bar_width, expense_height, stroke=0, fill=1)
+        pdf.setFillColorRGB(0.1, 0.1, 0.1)
+        pdf.drawCentredString(center, plot_bottom - 12, month)
+    return plot_bottom - 24
+
+
+def _draw_pie(pdf, slices, top, width, margin, font):
+    pdf.setFont(font, 11)
+    pdf.drawRightString(width - margin, top, shape("هزینه به تفکیک دسته (تومان)"))
+    total = sum(value for _, value in slices) or 1
+    center_x, center_y, radius = margin + 90, top - 91, 62
+    start = 90
+    palette = [
+        (0.42, 0.55, 1.0), (0.20, 0.83, 0.60), (0.97, 0.44, 0.44), (0.98, 0.75, 0.14),
+        (0.65, 0.52, 0.92), (0.13, 0.82, 0.87), (0.98, 0.57, 0.22), (0.96, 0.45, 0.72),
+    ]
+    for index, (_name, value) in enumerate(slices):
+        sweep = 360 * value / total
+        pdf.setFillColorRGB(*palette[index % len(palette)])
+        pdf.wedge(center_x - radius, center_y - radius, center_x + radius, center_y + radius,
+                  start, sweep, stroke=0, fill=1)
+        start += sweep
+    pdf.setFont(font, 8)
+    for index, (name, value) in enumerate(slices[:9]):
+        y = top - 31 - index * 14
+        pdf.setFillColorRGB(*palette[index % len(palette)])
+        pdf.rect(margin + 180, y - 2, 7, 7, stroke=0, fill=1)
+        pdf.setFillColorRGB(0.1, 0.1, 0.1)
+        label = f"{name}  {value:,} ({100 * value / total:.0f}%)"
+        pdf.drawRightString(width - margin, y, shape(label))
+    return top - 160
+
+
+def _wrap_pdf_line(text, font, size, max_width, max_lines=3):
+    words = str(text).split()
+    if not words:
+        return [""]
+    lines, current = [], ""
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if current and pdfmetrics.stringWidth(shape(candidate), font, size) > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] += "…"
+    return lines
 
 
 def export_pdf(report, path):
     font = _font_name()
     width, height = A4
     margin = 40
-    line_height = 18
+    line_height = 15
     pdf = canvas.Canvas(str(path), pagesize=A4)
 
-    pdf.setFont(font, 16)
-    y = height - margin
-    pdf.drawRightString(width - margin, y, shape(report.title))
-    y -= 2 * line_height
+    def title(text, y):
+        pdf.setFont(font, 15)
+        pdf.drawRightString(width - margin, y, shape(text))
+        return y - 2 * line_height
 
-    pdf.setFont(font, 11)
-    for line in report.lines():
-        if y < margin:
+    y = title(report.title, height - margin)
+    if report.bars:
+        y = _draw_bars(pdf, report.bars, y, width, margin, font) - 10
+    if report.pie:
+        y = _draw_pie(pdf, report.pie, y, width, margin, font) - 10
+
+    lines = report.lines()
+    pdf.setFont(font, 10)
+    for index, line in enumerate(lines):
+        wrapped = _wrap_pdf_line(line, font, 10, width - 2 * margin)
+        required = len(wrapped) * line_height + 4
+        if y - required < margin:
             pdf.showPage()
-            pdf.setFont(font, 11)
-            y = height - margin
-        pdf.drawRightString(width - margin, y, shape(line))
-        y -= line_height
-
+            y = title(f"{report.title} (ادامه)", height - margin)
+            pdf.setFont(font, 10)
+            if index > 0:
+                header = " | ".join(str(cell) for cell in report.header)
+                pdf.drawRightString(width - margin, y, shape(header))
+                y -= line_height
+        for row_line in wrapped:
+            pdf.drawRightString(width - margin, y, shape(row_line))
+            y -= line_height
+        y -= 4
     pdf.save()
