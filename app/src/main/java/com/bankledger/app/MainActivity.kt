@@ -85,6 +85,23 @@ private fun LedgerScreen() {
         }
     }
 
+    val importPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val target = account
+        if (target == null) {
+            toast("اول یک حساب را از بالای صفحه انتخاب کنید")
+            return@rememberLauncherForActivityResult
+        }
+        try {
+            val result = StatementPdf.import(context, uri, target, db)
+            reload()
+            toast("${result.added} تراکنش اضافه شد، ${result.duplicates} تراکنش از قبل بود")
+        } catch (e: Exception) {
+            AppLog.error("pdf statement import failed", e)
+            toast("صورت‌حساب خوانده نشد: ${e.message}")
+        }
+    }
+
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val current = report
         if (uri != null && current != null) {
@@ -184,6 +201,10 @@ private fun LedgerScreen() {
                             DropdownMenuItem(
                                 text = { Text("درج از فایل اکسل") },
                                 onClick = { menuOpen = false; importExcel.launch(arrayOf("*/*")) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("درج از PDF صورت‌حساب") },
+                                onClick = { menuOpen = false; importPdf.launch(arrayOf("application/pdf")) },
                             )
                             DropdownMenuItem(
                                 text = { Text("خواندن پیامک‌های بانکی") },

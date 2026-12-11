@@ -31,6 +31,11 @@ android {
         compose = true
     }
 
+    packaging {
+        resources {
+            excludes += setOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/AL2.0", "META-INF/LGPL2.1")
+        }
+    }
 }
 
 dependencies {
@@ -39,4 +44,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.core:core-ktx:1.13.1")
+
+    // Reads bank statement PDFs
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 }
