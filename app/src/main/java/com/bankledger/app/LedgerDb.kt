@@ -131,3 +131,21 @@ class LedgerDb private constructor(context: Context) :
         return out
     }
 }
+
+
+/**
+ * Balance of one account: its newest printed balance plus every movement after it.
+ * An account with no printed balance starts from zero, so its balance is the sum of its movements.
+ */
+fun accountBalance(txs: List<Tx>): Long {
+    val ordered = txs.sortedWith(compareBy<Tx>({ it.date }, { it.id }))
+    val anchor = ordered.indexOfLast { it.balance != null }
+    var balance = if (anchor >= 0) ordered[anchor].balance ?: 0L else 0L
+    for (tx in ordered.drop(anchor + 1)) {
+        balance += if (tx.type == TxType.INCOME) tx.amount else -tx.amount
+    }
+    return balance
+}
+
+/** Sum of every account's balance, each worked out on its own. */
+fun totalBalance(txs: List<Tx>): Long = txs.groupBy { it.account }.values.sumOf { accountBalance(it) }

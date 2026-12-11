@@ -165,8 +165,12 @@ fun importInbox(context: Context): Int {
             arrayOf(Telephony.Sms.BODY, Telephony.Sms.DATE),
             null, null, "date DESC"
         )?.use { c ->
+            val parsed = mutableListOf<Pair<Tx, String>>()
             while (c.moveToNext()) {
-                val (tx, key) = SmsParser.parse(c.getString(0).orEmpty(), c.getLong(1)) ?: continue
+                SmsParser.parse(c.getString(0).orEmpty(), c.getLong(1))?.let { parsed += it }
+            }
+            // The inbox comes newest first; insert oldest first so ids follow the order of the messages
+            for ((tx, key) in parsed.asReversed()) {
                 if (db.insert(tx, key)) added++
             }
         }

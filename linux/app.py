@@ -18,7 +18,9 @@ from ledger import (
     INCOME,
     Ledger,
     Tx,
+    account_balance,
     all_report,
+    total_balance,
     category_report,
     export_pdf,
     export_xlsx,
@@ -210,7 +212,7 @@ class App(tk.Tk):
 
         cards = ttk.Frame(main)
         cards.pack(fill="x", pady=(0, 14))
-        self.balance_value = self._card(cards, "موجودی حساب (آخرین پیامک)", BALANCE_COLOR)
+        self.balance_value = self._card(cards, "موجودی", BALANCE_COLOR)
         self.income_value = self._card(cards, "درآمد این ماه", INCOME_COLOR)
         self.expense_value = self._card(cards, "هزینه این ماه", EXPENSE_COLOR)
 
@@ -291,11 +293,15 @@ class App(tk.Tk):
         self.chart_area.draw(txs)
 
     def _update_cards(self, txs):
-        balance = next((tx.balance for tx in txs if tx.balance is not None), None)
+        # All accounts: each account's balance is worked out on its own, then added up
+        if self.selected_account() is None:
+            balance = total_balance(self.ledger.all())
+        else:
+            balance = account_balance(txs)
         this_month = date.today().strftime("%Y-%m")
         income = sum(tx.amount for tx in txs if tx.type == INCOME and tx.day[:7] == this_month)
         expense = sum(tx.amount for tx in txs if tx.type == EXPENSE and tx.day[:7] == this_month)
-        self.balance_value.config(text="—" if balance is None else shape(f"{balance:,} ریال"))
+        self.balance_value.config(text=shape(f"{balance:,} ریال"))
         self.income_value.config(text=f"{income:,}")
         self.expense_value.config(text=f"{expense:,}")
 

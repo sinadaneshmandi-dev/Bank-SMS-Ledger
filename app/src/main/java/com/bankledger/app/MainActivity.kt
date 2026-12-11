@@ -50,6 +50,7 @@ private fun LedgerScreen() {
     var accounts by remember { mutableStateOf(db.accountNames()) }
     var account by remember { mutableStateOf<String?>(null) }
     var txs by remember { mutableStateOf(emptyList<Tx>()) }
+    var allTxs by remember { mutableStateOf(emptyList<Tx>()) }
     var tab by remember { mutableStateOf(0) }
     var report by remember { mutableStateOf<Report?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -62,8 +63,12 @@ private fun LedgerScreen() {
     fun reload() {
         accounts = db.accountNames()
         txs = db.all(account)
+        allTxs = db.all(null)
     }
     LaunchedEffect(account) { reload() }
+    val balance = remember(txs, allTxs, account) {
+        if (account == null) totalBalance(allTxs) else accountBalance(txs)
+    }
 
     val importExcel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -225,7 +230,7 @@ private fun LedgerScreen() {
                         account = selected
                     }
                     Spacer(Modifier.height(10.dp))
-                    SummaryCards(txs)
+                    SummaryCards(balance, txs)
                     Spacer(Modifier.height(12.dp))
                     TabRow(selectedTabIndex = tab, containerColor = PanelColor, contentColor = TextColor) {
                         Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("تراکنش‌ها") })
@@ -318,14 +323,13 @@ private fun AccountChips(accounts: List<String>, selected: String?, onSelect: (S
 }
 
 @Composable
-private fun SummaryCards(txs: List<Tx>) {
-    val balance = txs.firstOrNull { it.balance != null }?.balance
+private fun SummaryCards(balance: Long, txs: List<Tx>) {
     val thisMonth = Fmt.month(System.currentTimeMillis())
     val income = txs.filter { it.type == TxType.INCOME && Fmt.month(it.date) == thisMonth }.sumOf { it.amount }
     val expense = txs.filter { it.type == TxType.EXPENSE && Fmt.month(it.date) == thisMonth }.sumOf { it.amount }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SummaryCard("موجودی حساب (آخرین پیامک)", balance?.let { Fmt.money(it) } ?: "—", BalanceColor, Modifier.fillMaxWidth())
+        SummaryCard("موجودی", Fmt.money(balance), BalanceColor, Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SummaryCard("درآمد این ماه", Fmt.money(income), IncomeColor, Modifier.weight(1f))
             SummaryCard("هزینه این ماه", Fmt.money(expense), ExpenseColor, Modifier.weight(1f))

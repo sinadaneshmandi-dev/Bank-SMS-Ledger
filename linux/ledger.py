@@ -329,6 +329,28 @@ def _parse_amount(value):
     return to_amount(str(value or "").split(".")[0])
 
 
+def account_balance(txs):
+    """Balance of one account: its newest printed balance plus every movement after it.
+
+    An account with no printed balance starts from zero, so its balance is the sum of its movements.
+    """
+    ordered = sorted(txs, key=lambda tx: (tx.day, tx.id))
+    anchor = max((index for index, tx in enumerate(ordered) if tx.balance is not None), default=None)
+    balance = ordered[anchor].balance if anchor is not None else 0
+    start = anchor + 1 if anchor is not None else 0
+    for tx in ordered[start:]:
+        balance += tx.amount if tx.type == INCOME else -tx.amount
+    return balance
+
+
+def total_balance(txs):
+    """Sum of every account's balance, each worked out on its own."""
+    by_account = {}
+    for tx in txs:
+        by_account.setdefault(tx.account, []).append(tx)
+    return sum(account_balance(group) for group in by_account.values())
+
+
 # ---------- bank statement PDF ----------
 
 PDF_AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|0)"
@@ -424,7 +446,8 @@ def import_statement_pdf(ledger, path, account):
     """Stores the statement's movements in one account. Returns added, duplicates, skipped and balance breaks."""
     rows, breaks = parse_statement_pdf(path)
     added = duplicates = skipped = 0
-    for row in rows:
+    # The statement lists newest first; insert oldest first so ids follow the order of movements
+    for row in reversed(rows):
         solved = row["solved"]
         if solved is None or row["day"] is None:
             skipped += 1
