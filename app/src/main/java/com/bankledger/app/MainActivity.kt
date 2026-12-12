@@ -8,9 +8,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -38,7 +44,7 @@ class MainActivity : ComponentActivity() {
             previousHandler?.uncaughtException(thread, error)
         }
         setContent {
-            LedgerTheme { LedgerScreen() }
+            LedgerTheme { GlassBackground { LedgerScreen() } }
         }
     }
 }
@@ -162,7 +168,7 @@ private fun LedgerScreen() {
     }
 
     Scaffold(
-        containerColor = BgColor,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = { Text(report?.title ?: "حساب‌داری") },
@@ -235,7 +241,7 @@ private fun LedgerScreen() {
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = PanelColor,
+                    containerColor = Color.Transparent,
                     titleContentColor = TextColor,
                 ),
             )
@@ -250,7 +256,7 @@ private fun LedgerScreen() {
             }
         },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().background(BgColor).padding(12.dp)) {
+        Box(Modifier.padding(padding).fillMaxSize().padding(12.dp)) {
             val current = report
             if (current != null) {
                 ReportView(
@@ -264,19 +270,26 @@ private fun LedgerScreen() {
                     Spacer(Modifier.height(10.dp))
                     SummaryCards(balance, txs)
                     Spacer(Modifier.height(12.dp))
-                    TabRow(selectedTabIndex = tab, containerColor = PanelColor, contentColor = TextColor) {
+                    TabRow(selectedTabIndex = tab, containerColor = Color.Transparent, contentColor = TextColor) {
                         Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("تراکنش‌ها") })
                         Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("دسته‌بندی") })
                     }
                     Spacer(Modifier.height(10.dp))
-                    if (tab == 0) {
-                        TxList(
-                            txs = txs,
-                            onEdit = { editing = it },
-                            onDelete = { id -> db.delete(id); reload() },
-                        )
-                    } else {
-                        CategoryPanel(txs)
+                    AnimatedContent(
+                        targetState = tab,
+                        modifier = Modifier.weight(1f),
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "tab",
+                    ) { current ->
+                        if (current == 0) {
+                            TxList(
+                                txs = txs,
+                                onEdit = { editing = it },
+                                onDelete = { id -> db.delete(id); reload() },
+                            )
+                        } else {
+                            CategoryPanel(txs)
+                        }
                     }
                 }
             }
@@ -416,11 +429,13 @@ private fun TxList(txs: List<Tx>, onEdit: (Tx) -> Unit, onDelete: (Long) -> Unit
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(txs, key = { it.id }) { tx ->
+            val source = remember { MutableInteractionSource() }
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(CardColor, RoundedCornerShape(12.dp))
-                    .clickable { onEdit(tx) }
+                    .pressFeedback(source)
+                    .glass()
+                    .clickable(interactionSource = source, indication = null) { onEdit(tx) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -482,12 +497,7 @@ private fun byCategory(txs: List<Tx>, type: TxType): List<Pair<String, Long>> =
 
 @Composable
 private fun SavingsCard(advice: SavingsAdvice) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(CardColor, RoundedCornerShape(14.dp))
-            .padding(14.dp)
-    ) {
+    Column(Modifier.fillMaxWidth().glass().padding(14.dp)) {
         Text("پیشنهاد پس‌انداز ماهانه", color = MutedColor, fontSize = 12.sp)
         Text(
             if (advice.months == 0) "—" else "${Fmt.money(advice.suggested)} تومان",
@@ -511,12 +521,8 @@ private fun SavingsCard(advice: SavingsAdvice) {
 
 @Composable
 private fun CategoryRow(name: String, value: Long, fraction: Float, percent: String, color: Color) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(CardColor, RoundedCornerShape(12.dp))
-            .padding(12.dp)
-    ) {
+    val animatedFraction by animateFloatAsState(fraction.coerceIn(0f, 1f), label = "bar")
+    Column(Modifier.fillMaxWidth().glass().padding(12.dp)) {
         Row(Modifier.fillMaxWidth()) {
             Text(name, modifier = Modifier.weight(1f))
             Text("${Fmt.money(value)} · $percent", color = color, fontWeight = FontWeight.Bold)
@@ -525,7 +531,7 @@ private fun CategoryRow(name: String, value: Long, fraction: Float, percent: Str
         Box(Modifier.fillMaxWidth().height(6.dp).background(FieldColor, RoundedCornerShape(3.dp))) {
             Box(
                 Modifier
-                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .fillMaxWidth(animatedFraction)
                     .height(6.dp)
                     .background(color, RoundedCornerShape(3.dp))
             )

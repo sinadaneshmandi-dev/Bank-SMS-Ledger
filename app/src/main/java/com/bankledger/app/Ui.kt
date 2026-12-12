@@ -1,11 +1,9 @@
 package com.bankledger.app
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -56,7 +54,7 @@ fun LedgerTheme(content: @Composable () -> Unit) {
 @Composable
 fun SummaryCard(title: String, value: String, color: Color, modifier: Modifier = Modifier) {
     Column(
-        modifier.background(CardColor, RoundedCornerShape(14.dp)).padding(14.dp)
+        modifier.glass().padding(14.dp)
     ) {
         Text(title, color = MutedColor, fontSize = 12.sp)
         Text(value, color = color, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -90,7 +88,7 @@ fun MonthlyBarChart(txs: List<Tx>, modifier: Modifier = Modifier) {
         totals
     }
 
-    Canvas(modifier.background(CardColor, RoundedCornerShape(14.dp))) {
+    Canvas(modifier.glass()) {
         val width = size.width
         val height = size.height
         val keys = months.keys.sorted().takeLast(6)
@@ -159,7 +157,7 @@ fun CategoryDonutChart(txs: List<Tx>, modifier: Modifier = Modifier) {
             .sortedByDescending { it.second }
     }
 
-    Canvas(modifier.background(CardColor, RoundedCornerShape(14.dp))) {
+    Canvas(modifier.glass()) {
         drawIntoCanvas { it.nativeCanvas.drawText("هزینه این ماه به تفکیک دسته", 16f, 34f, mutedPaint) }
         if (totals.isEmpty()) {
             drawIntoCanvas {

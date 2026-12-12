@@ -34,6 +34,13 @@ object SmsParser {
     ).sortedByDescending { it.length }
     private val bankName = Regex("""بانک\s+(?:قرض\s*الحسنه\s+)?(${knownBanks.joinToString("|")})(?![\u0600-\u06FF])""")
 
+    /** A mobile number used as a sender, such as 09121234567 or +98912...; banks send from short codes. */
+    private val personalSender = Regex("""^(\+98|0098|0)9\d{9}$""")
+    /** One-time codes, prizes and ads are not movements, even when they name a bank. */
+    private val notTransaction = Regex("رمز یکبار|رمز پویا|کد تایید|کد یکبار|قرعه|جایزه|تبلیغ")
+    /** Account or card wording, which a balance line needs when no known bank is named. */
+    private val accountWord = Regex("حساب|کارت|سپرده|شبا")
+
     /** A number, an optional "هزار", and an optional currency word. Group 1 is the number, 2 "هزار", 3 the currency. */
     private val numberWithUnit = Regex(
         """(?<![\d/.])(\d{1,3}(?:[,٬]\d{3})+|\d+)(?![\d/:])\s*(هزار\s*)?(ریال|تومان|تومن)?"""
@@ -52,12 +59,21 @@ object SmsParser {
      * Returns the transaction and its dedupe key, or null when the text is not a bank movement.
      * A message that contains one of the ignored words is skipped.
      */
-    fun parse(body: String, timestamp: Long, ignored: List<String> = emptyList()): Pair<Tx, String>? {
+    fun parse(body: String, timestamp: Long, ignored: List<String> = emptyList(), sender: String? = null): Pair<Tx, String>? {
         // Banks often write Arabic yeh and kaf (ي, ك), while the keywords use Persian ones (ی, ک)
         val text = normalizeText(body)
         val ignoredHit = ignored.firstOrNull { it.isNotBlank() && text.contains(normalizeText(it.trim()), ignoreCase = true) }
         if (ignoredHit != null) {
             AppLog.debug("sms skipped, ignored word '$ignoredHit': " + body.take(60))
+            return null
+        }
+        val number = normalizeDigits(sender.orEmpty()).filter { it.isDigit() || it == '+' }
+        if (personalSender.matches(number)) {
+            AppLog.debug("sms skipped, sent from a personal number")
+            return null
+        }
+        if (notTransaction.containsMatchIn(text)) {
+            AppLog.debug("sms skipped, not a transaction: " + body.take(60))
             return null
         }
         val type = when {
@@ -70,7 +86,7 @@ object SmsParser {
         }
         val bank = detectBank(text)
         val balance = findBalance(text)
-        if (bank == null && balance == null) {
+        if (bank == null && (balance == null || !accountWord.containsMatchIn(text))) {
             AppLog.debug("sms skipped, not from a bank: " + body.take(60))
             return null
         }
@@ -188,7 +204,7 @@ class SmsReceiver : BroadcastReceiver() {
         messages.groupBy { it.originatingAddress }.values.forEach { parts ->
             val body = parts.joinToString("") { it.messageBody.orEmpty() }
             try {
-                SmsParser.parse(body, parts.first().timestampMillis, db.ignoredWords())
+                SmsParser.parse(body, parts.first().timestampMillis, db.ignoredWords(), parts.first().originatingAddress)
                     ?.let { (tx, key) -> db.insert(tx, key) }
             } catch (e: Exception) {
                 AppLog.error("sms receive failed", e)
@@ -205,12 +221,12 @@ fun importInbox(context: Context): Int {
     try {
         context.contentResolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
-            arrayOf(Telephony.Sms.BODY, Telephony.Sms.DATE),
+            arrayOf(Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.ADDRESS),
             null, null, "date DESC"
         )?.use { c ->
             val parsed = mutableListOf<Pair<Tx, String>>()
             while (c.moveToNext()) {
-                SmsParser.parse(c.getString(0).orEmpty(), c.getLong(1), ignored)?.let { parsed += it }
+                SmsParser.parse(c.getString(0).orEmpty(), c.getLong(1), ignored, c.getString(2))?.let { parsed += it }
             }
             // The inbox comes newest first; insert oldest first so ids follow the order of the messages
             for ((tx, key) in parsed.asReversed()) {
