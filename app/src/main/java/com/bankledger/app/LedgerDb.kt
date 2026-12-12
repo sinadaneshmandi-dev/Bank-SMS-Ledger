@@ -6,30 +6,12 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-enum class TxType { INCOME, EXPENSE }
+/** Schema version 4 converts the stored amounts from rial to toman. */
+private const val DB_VERSION = 4
 
-const val DEFAULT_ACCOUNT = "حساب اصلی"
-const val SOURCE_SMS = "پیامک"
-const val SOURCE_PDF = "صورت‌حساب"
-const val SOURCE_MANUAL = "دستی"
-const val SOURCE_EXCEL = "اکسل"
-
-/** Amounts are stored in toman (تومان). Rial figures from the banks are divided by ten on the way in. */
-data class Tx(
-    val id: Long,
-    val date: Long,
-    val amount: Long,
-    val type: TxType,
-    val category: String,
-    val description: String,
-    val source: String,
-    val balance: Long? = null,
-    val account: String = DEFAULT_ACCOUNT,
-    val key: String? = null,
-)
-
+/** The SQLite store: transactions, accounts, keys of deleted messages and ignored words. */
 class LedgerDb private constructor(context: Context) :
-    SQLiteOpenHelper(context, "ledger.db", null, 4) {
+    SQLiteOpenHelper(context, "ledger.db", null, DB_VERSION), TransactionSink {
 
     companion object {
         @Volatile
@@ -77,16 +59,20 @@ class LedgerDb private constructor(context: Context) :
             db.execSQL("ALTER TABLE tx ADD COLUMN account TEXT NOT NULL DEFAULT '$DEFAULT_ACCOUNT'")
         }
         createTables(db)
-        if (oldVersion < 4) {
-            // All previous app entries used rial. Convert to toman. Old SMS imports were too permissive,
-            // so mark those for review until a stricter inbox parse can replace them.
-            db.execSQL("UPDATE tx SET amount = amount / 10, balance = CASE WHEN balance IS NULL THEN NULL ELSE balance / 10 END")
-            db.execSQL("UPDATE tx SET category = '${Categories.REVIEW}' WHERE source = '$SOURCE_SMS'")
-        }
+        if (oldVersion < 4) convertRialToToman(db)
+    }
+
+    /**
+     * Earlier versions stored rial, and their SMS imports were too permissive,
+     * so the SMS rows are marked for review until a strict inbox read can repair them.
+     */
+    private fun convertRialToToman(db: SQLiteDatabase) {
+        db.execSQL("UPDATE tx SET amount = amount / 10, balance = CASE WHEN balance IS NULL THEN NULL ELSE balance / 10 END")
+        db.execSQL("UPDATE tx SET category = '${Categories.REVIEW}' WHERE source = '$SOURCE_SMS'")
     }
 
     /** Stores the transaction. Returns false when it already exists, or the user deleted it before. */
-    fun insert(tx: Tx, key: String?): Boolean {
+    override fun insert(tx: Tx, key: String?): Boolean {
         if (key != null && isSkipped(key)) return false
         ensureAccount(tx.account)
         val values = ContentValues().apply {
@@ -100,21 +86,20 @@ class LedgerDb private constructor(context: Context) :
             put("balance", tx.balance)
             put("account", tx.account)
         }
-        val id = writableDatabase.insertWithOnConflict("tx", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-        if (id != -1L) return true
-        // A new strict SMS parse can repair a legacy row marked for review, without overwriting user edits.
-        if (key != null && tx.source == SOURCE_SMS) {
-            val updated = writableDatabase.update(
-                "tx", values,
-                "dedupe_key = ? AND category = ? AND source = ?",
-                arrayOf(key, Categories.REVIEW, SOURCE_SMS),
-            )
-            if (updated > 0) {
-                AppLog.info("legacy SMS corrected from inbox: $key")
-                return true
-            }
-        }
-        return false
+        val inserted = writableDatabase.insertWithOnConflict("tx", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+        if (inserted) return true
+        return key != null && tx.source == SOURCE_SMS && repairLegacyRow(key, values)
+    }
+
+    /** A strict parse can repair a legacy row marked for review, without overwriting user edits. */
+    private fun repairLegacyRow(key: String, values: ContentValues): Boolean {
+        val updated = writableDatabase.update(
+            "tx", values,
+            "dedupe_key = ? AND category = ? AND source = ?",
+            arrayOf(key, Categories.REVIEW, SOURCE_SMS),
+        )
+        if (updated > 0) AppLog.info("legacy SMS corrected from inbox: $key")
+        return updated > 0
     }
 
     /** Saves the changes to a transaction, found by its id. */
@@ -187,38 +172,23 @@ class LedgerDb private constructor(context: Context) :
 
     private fun readAll(c: Cursor): List<Tx> {
         val out = mutableListOf<Tx>()
-        while (c.moveToNext()) {
-            out += Tx(
-                id = c.getLong(c.getColumnIndexOrThrow("id")),
-                date = c.getLong(c.getColumnIndexOrThrow("date")),
-                amount = c.getLong(c.getColumnIndexOrThrow("amount")),
-                type = TxType.valueOf(c.getString(c.getColumnIndexOrThrow("type"))),
-                category = c.getString(c.getColumnIndexOrThrow("category")),
-                description = c.getString(c.getColumnIndexOrThrow("description")),
-                source = c.getString(c.getColumnIndexOrThrow("source")),
-                balance = c.getColumnIndexOrThrow("balance").let { if (c.isNull(it)) null else c.getLong(it) },
-                account = c.getString(c.getColumnIndexOrThrow("account")),
-                key = c.getColumnIndexOrThrow("dedupe_key").let { if (c.isNull(it)) null else c.getString(it) },
-            )
-        }
+        while (c.moveToNext()) out += c.toTx()
         return out
     }
-}
 
-/**
- * Balance of one account: its newest printed balance plus every movement after it.
- * An account with no printed balance starts from zero, so its balance is the sum of its movements.
- */
-fun accountBalance(txs: List<Tx>): Long {
-    val ordered = txs.filter { it.category != Categories.REVIEW }
-        .sortedWith(compareBy<Tx>({ it.date }, { it.id }))
-    val anchor = ordered.indexOfLast { it.balance != null }
-    var balance = if (anchor >= 0) ordered[anchor].balance ?: 0L else 0L
-    for (tx in ordered.drop(anchor + 1)) {
-        balance += if (tx.type == TxType.INCOME) tx.amount else -tx.amount
+    private fun Cursor.toTx(): Tx {
+        fun column(name: String) = getColumnIndexOrThrow(name)
+        return Tx(
+            id = getLong(column("id")),
+            date = getLong(column("date")),
+            amount = getLong(column("amount")),
+            type = TxType.valueOf(getString(column("type"))),
+            category = getString(column("category")),
+            description = getString(column("description")),
+            source = getString(column("source")),
+            balance = if (isNull(column("balance"))) null else getLong(column("balance")),
+            account = getString(column("account")),
+            key = if (isNull(column("dedupe_key"))) null else getString(column("dedupe_key")),
+        )
     }
-    return balance
 }
-
-/** Sum of every account's balance, each worked out on its own. */
-fun totalBalance(txs: List<Tx>): Long = txs.groupBy { it.account }.values.sumOf { accountBalance(it) }

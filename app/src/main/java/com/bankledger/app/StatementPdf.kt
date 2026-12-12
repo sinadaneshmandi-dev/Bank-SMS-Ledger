@@ -8,7 +8,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 
 /**
  * Reads a bank statement PDF (Pasargad layout) and stores its movements.
- * Rows are found by their dates, times and numbers, the same rules as linux/ledger.py.
+ * Rows are found by their dates, times and numbers, the same rules as the Linux version.
  */
 object StatementPdf {
     private const val AMOUNT = """(?:\d{1,3}(?:,\d{3})+|0)"""
@@ -16,9 +16,8 @@ object StatementPdf {
     private val timedRow = Regex("""(\d{2}:\d{2}:\d{2})\s+(1\d{3}/\d{2}/\d{2})\s+(\d{6,})\s+(\d{6,})""")
     private val reversedRow = Regex("""(\d{6,})\s+(\d{6,})\s+(1\d{3}/\d{2}/\d{2})\s+(\d{2}:\d{2}:\d{2})""")
     private val invisibleMarks = Regex("""[\u200c-\u200f\u202a-\u202e\u2066-\u2069]""")
-    private val jalaliMonthDays = intArrayOf(31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29)
-    private val gregorianMonthDays = intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 
+    /** One statement row: its transaction number, its day as YYYY-MM-DD, and the balance readings that add up. */
     private class Row(val txId: String, val day: String?, val options: List<LongArray>) {
         var solved: LongArray? = null
     }
@@ -26,7 +25,7 @@ object StatementPdf {
     class Result(val added: Int, val duplicates: Int, val skipped: Int, val breaks: Int)
 
     /** Imports the statement into one account. Each row is stored once, keyed by its transaction number. */
-    fun import(context: Context, uri: Uri, account: String, db: LedgerDb): Result {
+    fun import(context: Context, uri: Uri, account: String, sink: TransactionSink): Result {
         PDFBoxResourceLoader.init(context)
         val text = context.contentResolver.openInputStream(uri)?.use { input ->
             PDDocument.load(input).use { doc -> PDFTextStripper().getText(doc) }
@@ -51,7 +50,7 @@ object StatementPdf {
         }
 
         val rows = amounts.zip(anchors).map { (m, anchor) ->
-            val day = jalaliToIso(anchor.second)
+            val day = Jalali.findIsoDay(anchor.second)
             val values = m.value.split(Regex("\\s+")).map { it.replace(",", "").toLong() }
             val options = if (day == null) emptyList() else candidateBalances(values)
             if (options.isEmpty()) AppLog.error("statement row ${anchor.third} could not be read")
@@ -64,8 +63,8 @@ object StatementPdf {
         var skipped = 0
         for (row in rows.asReversed()) {
             val solved = row.solved
-            val day = row.day
-            if (solved == null || day == null) {
+            val millis = row.day?.let { Fmt.parseDay(it) }
+            if (solved == null || millis == null) {
                 skipped++
                 continue
             }
@@ -79,16 +78,16 @@ object StatementPdf {
             }
             val tx = Tx(
                 id = 0,
-                date = isoToMillis(day),
+                date = millis,
                 amount = value / 10,
                 type = if (isExpense) TxType.EXPENSE else TxType.INCOME,
-                category = "سایر",
+                category = Categories.OTHER,
                 description = "تراکنش ${row.txId}",
-                source = "صورت‌حساب",
+                source = SOURCE_PDF,
                 balance = solved[3] / 10,
                 account = account,
             )
-            if (db.insert(tx, "pdf:${row.txId}")) added++ else duplicates++
+            if (sink.insert(tx, "pdf:${row.txId}")) added++ else duplicates++
         }
         AppLog.info("statement import: $added added, $duplicates duplicates, $skipped skipped, $breaks breaks")
         return Result(added, duplicates, skipped, breaks)
@@ -145,50 +144,5 @@ object StatementPdf {
         }
         build(emptyList(), values)
         return out
-    }
-
-    /** Jalali text such as 1405/09/19 to YYYY-MM-DD, same arithmetic as linux/ledger.py. */
-    private fun jalaliToIso(text: String): String? {
-        val parts = text.split("/").map { it.toIntOrNull() ?: return null }
-        if (parts.size != 3) return null
-        val (jy, jm, jd) = parts
-        if (jy !in 1300..1600 || jm !in 1..12 || jd !in 1..31) return null
-        val jy2 = jy - 979
-        var days = 365L * jy2 + (jy2 / 33) * 8L + (jy2 % 33 + 3) / 4
-        days += jalaliMonthDays.take(jm - 1).sum() + (jd - 1)
-        var g = days + 79
-        var gy = 1600L + 400 * (g / 146097)
-        g %= 146097
-        var leap = true
-        if (g >= 36525) {
-            g -= 1
-            gy += 100 * (g / 36524)
-            g %= 36524
-            if (g >= 365) g += 1 else leap = false
-        }
-        gy += 4 * (g / 1461)
-        g %= 1461
-        if (g >= 366) {
-            leap = false
-            g -= 1
-            gy += g / 365
-            g %= 365
-        }
-        var gd = (g + 1).toInt()
-        val monthDays = gregorianMonthDays.copyOf()
-        if (leap) monthDays[1] = 29
-        for (month in monthDays.indices) {
-            if (gd <= monthDays[month]) return String.format("%04d-%02d-%02d", gy, month + 1, gd)
-            gd -= monthDays[month]
-        }
-        return null
-    }
-
-    private fun isoToMillis(iso: String): Long {
-        val (y, m, d) = iso.split("-").map { it.toInt() }
-        return java.util.Calendar.getInstance().apply {
-            clear()
-            set(y, m - 1, d)
-        }.timeInMillis
     }
 }

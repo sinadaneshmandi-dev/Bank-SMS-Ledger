@@ -1,8 +1,5 @@
 package com.bankledger.app
 
-import java.text.ParseException
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
@@ -23,19 +20,7 @@ data class Report(
     }
 }
 
-object Fmt {
-    fun money(v: Long): String = String.format(Locale.US, "%,d", v)
-    fun date(ms: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
-    fun month(ms: Long): String = SimpleDateFormat("yyyy-MM", Locale.US).format(Date(ms))
-
-    /** Reads a yyyy-MM-dd date typed by the user, or returns null. */
-    fun parseDay(text: String): Long? = try {
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(text.trim())?.time
-    } catch (e: ParseException) {
-        null
-    }
-}
-
+/** Builds the report for each screen action, from the transactions shown. */
 object Reports {
     fun percent(part: Long, total: Long): String =
         if (total == 0L) "0%" else String.format(Locale.US, "%.0f%%", 100.0 * part / total)
@@ -55,7 +40,7 @@ object Reports {
     }
 
     fun byCategory(txs: List<Tx>, month: String): Report {
-        val totals = Analysis.expenseByCategory(txs, month)
+        val totals = Analysis.categoryTotals(txs, TxType.EXPENSE, month)
         val total = totals.sumOf { it.second }
         val rows: List<List<Any>> = totals.map { (category, sum) -> listOf(category, sum, percent(sum, total)) }
         return Report(
@@ -95,7 +80,7 @@ object Reports {
             "گزارش پس‌انداز (تومان)",
             listOf("شرح", "مبلغ"),
             rows,
-            pie = Analysis.expenseByCategory(txs, Fmt.month(System.currentTimeMillis())),
+            pie = Analysis.categoryTotals(txs, TxType.EXPENSE, Fmt.month(System.currentTimeMillis())),
             bars = monthlyBars(txs),
         )
     }

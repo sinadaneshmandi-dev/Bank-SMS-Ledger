@@ -11,7 +11,10 @@ data class SavingsAdvice(
     val note: String,
 )
 
-/** Income and expense totals, and the savings advice. Transfers between the user's own cards are left out. */
+/**
+ * Income and expense totals, account balances and the savings advice.
+ * Transfers between the user's own cards and items awaiting review are left out of the totals.
+ */
 object Analysis {
     fun countable(txs: List<Tx>): List<Tx> = txs.filter {
         it.category != Categories.TRANSFER && it.category != Categories.REVIEW
@@ -29,9 +32,10 @@ object Analysis {
             }
             .sortedBy { it.month }
 
-    fun expenseByCategory(txs: List<Tx>, month: String): List<Pair<String, Long>> =
+    /** One kind of movement in one month, split by category, largest first. */
+    fun categoryTotals(txs: List<Tx>, type: TxType, month: String): List<Pair<String, Long>> =
         countable(txs)
-            .filter { it.type == TxType.EXPENSE && Fmt.month(it.date) == month }
+            .filter { it.type == type && Fmt.month(it.date) == month }
             .groupBy { it.category }
             .map { (category, list) -> category to list.sumOf { it.amount } }
             .sortedByDescending { it.second }
@@ -57,4 +61,22 @@ object Analysis {
         }
         return SavingsAdvice(full.size, avgIncome, avgExpense, buffer, suggested, note)
     }
+
+    /**
+     * Balance of one account: its newest printed balance plus every movement after it.
+     * An account with no printed balance starts from zero, so its balance is the sum of its movements.
+     */
+    fun accountBalance(txs: List<Tx>): Long {
+        val ordered = txs.filter { it.category != Categories.REVIEW }
+            .sortedWith(compareBy<Tx>({ it.date }, { it.id }))
+        val anchor = ordered.indexOfLast { it.balance != null }
+        var balance = if (anchor >= 0) ordered[anchor].balance ?: 0L else 0L
+        for (tx in ordered.drop(anchor + 1)) {
+            balance += if (tx.type == TxType.INCOME) tx.amount else -tx.amount
+        }
+        return balance
+    }
+
+    /** Sum of every account's balance, each worked out on its own. */
+    fun totalBalance(txs: List<Tx>): Long = txs.groupBy { it.account }.values.sumOf { accountBalance(it) }
 }

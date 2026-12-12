@@ -14,9 +14,38 @@ import java.util.zip.ZipOutputStream
 
 /** Minimal .xlsx reader and writer, built on the platform's zip and XML classes. */
 object Xlsx {
+    private const val XML_HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"""
+    private const val SHEET_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    private const val REL_WORKSHEET = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    private const val MAX_SHEET_NAME = 31
 
     /** Reads the first sheet. Columns: date, type, amount, category, description. The first row is a header. */
     fun readTransactions(input: InputStream, account: String = DEFAULT_ACCOUNT): List<Pair<Tx, String>> {
+        val parts = unzip(input)
+        val sheet = parts["xl/worksheets/sheet1.xml"] ?: throw IllegalArgumentException("no first sheet")
+        val shared = sharedStrings(parts["xl/sharedStrings.xml"])
+        return sheetRows(sheet, shared).drop(1).mapNotNull { toTransaction(it, account) }
+    }
+
+    /** Writes several sheets, each a list of rows whose first row is the header. Names are at most 31 characters. */
+    fun writeBook(sheets: List<Pair<String, List<List<Any>>>>, out: OutputStream) {
+        val parts = linkedMapOf(
+            "[Content_Types].xml" to contentTypes(sheets.size),
+            "_rels/.rels" to ROOT_RELS,
+            "xl/workbook.xml" to workbookXml(sheets.map { it.first }),
+            "xl/_rels/workbook.xml.rels" to workbookRels(sheets.size),
+        )
+        sheets.forEachIndexed { index, (_, rows) -> parts["xl/worksheets/sheet${index + 1}.xml"] = sheetXml(rows) }
+        ZipOutputStream(out).use { zip ->
+            for ((name, text) in parts) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun unzip(input: InputStream): Map<String, ByteArray> {
         val parts = HashMap<String, ByteArray>()
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
@@ -25,59 +54,7 @@ object Xlsx {
                 entry = zip.nextEntry
             }
         }
-        val sheet = parts["xl/worksheets/sheet1.xml"] ?: throw IllegalArgumentException("no first sheet")
-        val shared = sharedStrings(parts["xl/sharedStrings.xml"])
-        return sheetRows(sheet, shared).drop(1).mapNotNull { toTransaction(it, account) }
-    }
-
-    /** Writes rows as a one-sheet workbook. The first row is the header; numbers stay numeric. */
-    fun write(rows: List<List<Any>>, out: OutputStream) {
-        ZipOutputStream(out).use { zip ->
-            fun add(name: String, text: String) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(text.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-            }
-            add("[Content_Types].xml", CONTENT_TYPES)
-            add("_rels/.rels", ROOT_RELS)
-            add("xl/workbook.xml", WORKBOOK)
-            add("xl/_rels/workbook.xml.rels", WORKBOOK_RELS)
-            add("xl/worksheets/sheet1.xml", sheetXml(rows))
-        }
-    }
-
-    /** Writes several sheets, each a list of rows. The first row of each is its header. Names are at most 31 characters. */
-    fun writeBook(sheets: List<Pair<String, List<List<Any>>>>, out: OutputStream) {
-        val extraTypes = sheets.indices.drop(1).joinToString("") { i ->
-            "<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" " +
-                "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
-        }
-        val sheetTags = sheets.mapIndexed { i, (name, _) ->
-            "<sheet name=\"${escape(name.take(31))}\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>"
-        }.joinToString("")
-        val relations = sheets.indices.drop(1).joinToString("") { i ->
-            "<Relationship Id=\"rId${i + 1}\" " +
-                "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" " +
-                "Target=\"worksheets/sheet${i + 1}.xml\"/>"
-        }
-        ZipOutputStream(out).use { zip ->
-            fun add(name: String, text: String) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(text.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-            }
-            add("[Content_Types].xml", CONTENT_TYPES.replace("</Types>", extraTypes + "</Types>"))
-            add("_rels/.rels", ROOT_RELS)
-            add(
-                "xl/workbook.xml",
-                WORKBOOK.replace(
-                    "<sheets><sheet name=\"Report\" sheetId=\"1\" r:id=\"rId1\"/></sheets>",
-                    "<sheets>$sheetTags</sheets>",
-                ),
-            )
-            add("xl/_rels/workbook.xml.rels", WORKBOOK_RELS.replace("</Relationships>", relations + "</Relationships>"))
-            sheets.forEachIndexed { i, (_, rows) -> add("xl/worksheets/sheet${i + 1}.xml", sheetXml(rows)) }
-        }
+        return parts
     }
 
     private fun toTransaction(row: Map<Int, String>, account: String): Pair<Tx, String>? {
@@ -85,9 +62,12 @@ object Xlsx {
         val amount = row[2]?.let { parseAmount(it) } ?: return null
         val typeText = row[1].orEmpty()
         val type = if (typeText.contains("درآمد") || typeText.contains("واریز")) TxType.INCOME else TxType.EXPENSE
-        val category = row[3].orEmpty().ifBlank { "سایر" }
+        val category = row[3].orEmpty().ifBlank { Categories.OTHER }
         val description = row[4].orEmpty()
-        val tx = Tx(0, date, amount, type, category, description, "اکسل", null, account)
+        val tx = Tx(
+            id = 0, date = date, amount = amount, type = type, category = category,
+            description = description, source = SOURCE_EXCEL, account = account,
+        )
         return tx to "xlsx:$date:${type.name}:$amount:$description"
     }
 
@@ -200,30 +180,43 @@ object Xlsx {
         return sb.toString()
     }
 
+    private fun contentTypes(sheetCount: Int): String {
+        val sheetOverrides = (1..sheetCount).joinToString("") {
+            "<Override PartName=\"/xl/worksheets/sheet${it}.xml\" ContentType=\"$SHEET_TYPE\"/>"
+        }
+        return XML_HEADER +
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
+            "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
+            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
+            "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>" +
+            sheetOverrides +
+            "</Types>"
+    }
+
+    private fun workbookXml(sheetNames: List<String>): String {
+        val sheets = sheetNames.mapIndexed { index, name ->
+            "<sheet name=\"${escape(name.take(MAX_SHEET_NAME))}\" sheetId=\"${index + 1}\" r:id=\"rId${index + 1}\"/>"
+        }.joinToString("")
+        return XML_HEADER +
+            "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" " +
+            "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
+            "<sheets>$sheets</sheets></workbook>"
+    }
+
+    private fun workbookRels(sheetCount: Int): String {
+        val relations = (1..sheetCount).joinToString("") {
+            "<Relationship Id=\"rId${it}\" Type=\"$REL_WORKSHEET\" Target=\"worksheets/sheet${it}.xml\"/>"
+        }
+        return XML_HEADER +
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+            relations +
+            "</Relationships>"
+    }
+
     private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    private const val XML_HEADER = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"""
-
-    private val CONTENT_TYPES = XML_HEADER +
-        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
-        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
-        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
-        "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>" +
-        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>" +
-        "</Types>"
 
     private val ROOT_RELS = XML_HEADER +
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
         "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>" +
-        "</Relationships>"
-
-    private val WORKBOOK = XML_HEADER +
-        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" " +
-        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
-        "<sheets><sheet name=\"Report\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
-
-    private val WORKBOOK_RELS = XML_HEADER +
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
-        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
         "</Relationships>"
 }
