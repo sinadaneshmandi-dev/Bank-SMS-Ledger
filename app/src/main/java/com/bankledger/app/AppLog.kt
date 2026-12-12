@@ -32,6 +32,14 @@ object AppLog {
     fun text(): String =
         logFile?.takeIf { it.exists() }?.readText() ?: "هنوز لاگی ثبت نشده است."
 
+    /** The rotated log followed by the current one, for exporting as a single text file. */
+    fun exportText(): String {
+        val current = logFile ?: return text()
+        val previous = File(current.parentFile, "app.log.1")
+        val older = if (previous.exists()) previous.readText() + "\n" else ""
+        return older + text()
+    }
+
     fun path(): String = logFile?.absolutePath.orEmpty()
 
     @Synchronized

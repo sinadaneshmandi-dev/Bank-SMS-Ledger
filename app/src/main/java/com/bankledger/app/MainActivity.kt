@@ -796,7 +796,21 @@ private fun PasteSmsDialog(account: String?, onDismiss: () -> Unit, onSave: (Str
 
 @Composable
 private fun LogsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val logText = remember { AppLog.text() }
+    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    output.write(AppLog.exportText().toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(context, "فایل لاگ ذخیره شد", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                AppLog.error("log export failed", e)
+                Toast.makeText(context, "ذخیره لاگ ناموفق بود", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardColor,
@@ -811,5 +825,8 @@ private fun LogsDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } },
+        dismissButton = {
+            TextButton(onClick = { saveLog.launch("bank-sms-ledger-log.txt") }) { Text("دریافت فایل لاگ") }
+        },
     )
 }
