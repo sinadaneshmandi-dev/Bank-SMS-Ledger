@@ -3,10 +3,13 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import ImageTk
+
 from .. import __version__
 from ..analysis import account_balance, countable, current_month, total_balance
 from ..constants import EXPENSE, INCOME, LOG_PATH
 from ..excel import import_xlsx
+from ..icon import ledger_icon
 from ..logs import logger as log
 from ..reports import all_report, category_report, monthly_report, savings_report
 from ..statement import import_statement_pdf
@@ -23,6 +26,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Bank SMS Ledger {__version__}")
+        self.app_icons = [ImageTk.PhotoImage(ledger_icon(size), master=self) for size in (16, 32, 48, 64)]
+        self.iconphoto(True, *self.app_icons)
         self.geometry("1180x720")
         self.configure(bg=BG)
         self.ledger = Ledger()

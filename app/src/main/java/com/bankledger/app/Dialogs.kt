@@ -238,7 +238,7 @@ fun PasteSmsDialog(account: String?, onDismiss: () -> Unit, onSave: (String) -> 
         title = { Text("چسباندن متن پیامک") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("بین هر دو پیامک یک خط با --- بگذارید.", color = MutedColor)
+                Text("فقط متن پیامک تراکنش را وارد کنید؛ رمز پویا لازم نیست. بین هر دو پیامک یک خط با --- بگذارید.", color = MutedColor)
                 if (account != null) Text("ثبت در حساب: $account", color = MutedColor)
                 OutlinedTextField(
                     value = text,

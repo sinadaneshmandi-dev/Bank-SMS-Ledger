@@ -6,16 +6,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Writes debug lines to files/logs/app.log so a failure on the phone can be read and fixed later. */
+/** Writes local diagnostics that the user can view or export from the app. */
 object AppLog {
     private const val MAX_BYTES = 512_000L
+    private const val LOG_NAME = "ledger.log"
+    private const val PREVIOUS_LOG_NAME = "$LOG_NAME.1"
     private val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private var logFile: File? = null
 
     fun init(context: Context) {
         if (logFile != null) return
         val dir = File(context.filesDir, "logs").apply { mkdirs() }
-        logFile = File(dir, "app.log")
+        // Previous versions logged message excerpts, including rejected authentication SMS.
+        File(dir, "app.log").delete()
+        File(dir, "app.log.1").delete()
+        logFile = File(dir, LOG_NAME)
         rotate(dir)
         info("log started: ${logFile?.absolutePath}")
     }
@@ -35,7 +40,7 @@ object AppLog {
     /** The rotated log followed by the current one, for exporting as a single text file. */
     fun exportText(): String {
         val current = logFile ?: return text()
-        val previous = File(current.parentFile, "app.log.1")
+        val previous = File(current.parentFile, PREVIOUS_LOG_NAME)
         val older = if (previous.exists()) previous.readText() + "\n" else ""
         return older + text()
     }
@@ -51,7 +56,7 @@ object AppLog {
     private fun rotate(dir: File) {
         val file = logFile ?: return
         if (file.length() <= MAX_BYTES) return
-        val previous = File(dir, "app.log.1")
+        val previous = File(dir, PREVIOUS_LOG_NAME)
         if (previous.exists()) previous.delete()
         file.renameTo(previous)
     }

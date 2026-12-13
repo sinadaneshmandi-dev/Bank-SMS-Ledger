@@ -19,7 +19,7 @@ class SmsReceiver : BroadcastReceiver() {
                 SmsParser.parse(body, first.timestampMillis, db.ignoredWords(), first.originatingAddress)
                     ?.let { (tx, key) -> db.insert(tx, key) }
             } catch (e: Exception) {
-                AppLog.error("sms receive failed", e)
+                AppLog.error("sms receive failed (${e.javaClass.simpleName})")
             }
         }
     }
@@ -46,7 +46,7 @@ fun importInbox(context: Context): Int {
             }
         }
     } catch (e: Exception) {
-        AppLog.error("inbox import failed", e)
+        AppLog.error("inbox import failed (${e.javaClass.simpleName})")
     }
     AppLog.info("inbox import: $added rows added")
     return added

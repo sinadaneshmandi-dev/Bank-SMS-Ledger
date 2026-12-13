@@ -19,8 +19,8 @@ object SmsParser {
 
     /** A mobile number used as a sender, such as 09121234567 or +98912...; banks send from short codes. */
     private val personalSender = Regex("""^(\+98|0098|0)9\d{9}$""")
-    /** One-time codes, prizes and ads are not movements, even when they name a bank. */
-    private val notTransaction = Regex("رمز یکبار|رمز پویا|کد تایید|کد یکبار|قرعه|جایزه|تبلیغ")
+    /** Prizes and ads are not movements, even when they name a bank. */
+    private val promotion = Regex("قرعه|جایزه|تبلیغ")
     /** Account or card wording, which a balance line needs when no known bank is named. */
     private val accountWord = Regex("حساب|کارت|سپرده|شبا")
 
@@ -34,15 +34,15 @@ object SmsParser {
 
     /** Returns the transaction and its dedupe key, or null when the text is not a bank movement. */
     fun parse(body: String, timestamp: Long, ignored: List<String> = emptyList(), sender: String? = null): Pair<Tx, String>? {
+        if (SmsAuthentication.matches(body)) return null
         val text = normalizePersian(body)
-        rejection(text, ignored, sender)?.let { return skipped(body, it) }
-        val kind = movementType(text) ?: return skipped(body, "no debit or credit keyword")
+        if (isPersonalSender(sender) || promotion.containsMatchIn(text)) return null
+        if (isIgnored(text, sender, ignored)) return null
+        val kind = movementType(text) ?: return null
         val bank = detectBank(text)
         val balance = findBalance(text)
-        if (bank == null && (balance == null || !accountWord.containsMatchIn(text))) {
-            return skipped(body, "not from a bank")
-        }
-        val amount = findAmount(text)?.takeIf { it > 0 } ?: return skipped(body, "no readable amount")
+        if (bank == null && (balance == null || !accountWord.containsMatchIn(text))) return null
+        val amount = findAmount(text)?.takeIf { it > 0 } ?: return null
         val tx = Tx(
             id = 0,
             date = Jalali.findMillis(text) ?: timestamp,
@@ -54,23 +54,15 @@ object SmsParser {
             balance = balance,
             account = bank ?: DEFAULT_ACCOUNT,
         )
-        AppLog.debug("sms parsed: $kind $amount ${tx.account} balance=${tx.balance}")
         return tx to ("sms:" + sha256(body))
     }
 
-    private fun skipped(body: String, reason: String): Pair<Tx, String>? {
-        AppLog.debug("sms skipped, $reason: ${body.take(60)}")
-        return null
-    }
-
-    /** Why the message must not be read at all, or null when it may be read. */
-    private fun rejection(text: String, ignored: List<String>, sender: String?): String? {
-        val hit = ignored.firstOrNull { it.isNotBlank() && text.contains(normalizePersian(it.trim()), ignoreCase = true) }
-        return when {
-            hit != null -> "ignored word '$hit'"
-            isPersonalSender(sender) -> "sent from a personal number"
-            notTransaction.containsMatchIn(text) -> "not a transaction"
-            else -> null
+    private fun isIgnored(text: String, sender: String?, ignored: List<String>): Boolean {
+        val address = normalizePersian(sender.orEmpty())
+        return ignored.any { word ->
+            val normalized = normalizePersian(word).trim()
+            normalized.isNotEmpty() &&
+                (text.contains(normalized, ignoreCase = true) || address.contains(normalized, ignoreCase = true))
         }
     }
 

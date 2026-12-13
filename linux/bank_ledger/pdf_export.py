@@ -60,7 +60,7 @@ def export_pdf(report, path):
 def _register_font():
     for path in FONT_CANDIDATES:
         if os.path.exists(path):
-            pdfmetrics.registerFont(TTFont("AppFont", path))
+            pdfmetrics.registerFont(TTFont("AppFont", str(path)))
             return "AppFont"
     return "Helvetica"
 

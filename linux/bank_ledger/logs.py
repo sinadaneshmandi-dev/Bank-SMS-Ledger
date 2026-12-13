@@ -2,6 +2,7 @@
 
 import logging
 import logging.handlers
+import sys
 
 from .constants import LOG_PATH
 
@@ -20,9 +21,10 @@ def setup_logging():
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     file_handler.setLevel(logging.DEBUG)
     logger.addHandler(file_handler)
-    console = logging.StreamHandler()
-    console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
-    console.setLevel(logging.INFO)
-    logger.addHandler(console)
+    if sys.stderr is not None:
+        console = logging.StreamHandler(sys.stderr)
+        console.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        console.setLevel(logging.INFO)
+        logger.addHandler(console)
     logger.info("logging started, file: %s", LOG_PATH)
     return logger
