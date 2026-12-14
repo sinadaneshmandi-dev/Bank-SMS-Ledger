@@ -27,9 +27,13 @@ class Report:
     pie: list | None = None
     bars: list | None = None
     income_pie: list | None = None
+    note: str = ""
 
     def table(self):
-        return [self.header] + self.rows
+        table = [self.header] + self.rows
+        if self.note:
+            table.append([self.note] + [""] * (len(self.header) - 1))
+        return table
 
     def lines(self):
         return [

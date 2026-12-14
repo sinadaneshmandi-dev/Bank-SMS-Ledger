@@ -29,3 +29,19 @@ def to_amount(text):
 def shape(text):
     """Joins Persian letters and reorders the line right to left, for display."""
     return get_display(arabic_reshaper.reshape(str(text)))
+
+
+def wrap_logical_text(text, max_width, measure, display):
+    """Wrap in reading order, then hand each finished line to display() for drawing."""
+    lines = []
+    for paragraph in text.split("\n"):
+        line = ""
+        for word in paragraph.split():
+            candidate = f"{line} {word}" if line else word
+            if line and measure(display(candidate)) > max_width:
+                lines.append(display(line))
+                line = word
+            else:
+                line = candidate
+        lines.append(display(line))
+    return "\n".join(lines)

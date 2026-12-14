@@ -12,8 +12,8 @@ android {
         applicationId = "com.bankledger.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.0.1"
+        versionCode = 10
+        versionName = "2.0.2"
     }
 
     buildTypes {

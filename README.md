@@ -2,7 +2,7 @@
 
 A personal bank ledger for **Android**, **Windows** and **Linux**. It turns bank SMS messages and statement files into one ledger, with Persian (RTL) text support, reports, and exports. Amounts are stored in **toman**.
 
-> Current version: **2.0.1** (`VERSION`, Android `versionCode 9`). GitHub Actions publishes new versions after the Android and Windows checks pass.
+> Current version: **2.0.2** (`VERSION`, Android `versionCode 10`). GitHub Actions publishes new versions after the Android and Windows checks pass.
 
 ## Features
 
@@ -12,23 +12,26 @@ A personal bank ledger for **Android**, **Windows** and **Linux**. It turns bank
 - **Exports** — PDF and multi-sheet Excel reports.
 - **Reports** — monthly, savings, category breakdown, and all transactions.
 - **Charts** — six-month income/expense bars and an expense-by-category pie chart.
+- **Persian text** — Persian and Arabic-Indic digits, Jalali dates, and right-to-left text in the desktop window, its menus, its message boxes and the PDF reports.
 - **Extras** — ignored-words filter, Android log viewer and **download log as `.txt`**, dark UI with glass styling on Android.
 
 ## Download
 
-Open the [Releases page](https://github.com/sinadaneshmandi-dev/Bank-SMS-Ledger/releases). Version `v2.0.1` has these downloads:
+Open the [Releases page](https://github.com/sinadaneshmandi-dev/Bank-SMS-Ledger/releases). Version `v2.0.2` has these downloads:
 
 | File | Use |
 | --- | --- |
-| `BankSmsLedger-v2.0.1.apk` | Android app |
-| `BankSmsLedger-linux-v2.0.1.tar.gz` | Linux desktop app |
-| `BankSmsLedger-windows-x64-v2.0.1.exe` | Portable app for 64-bit Windows 10 and 11 |
+| `BankSmsLedger-v2.0.2.apk` | Android app |
+| `BankSmsLedger-linux-v2.0.2.tar.gz` | Linux desktop app |
+| `BankSmsLedger-windows-x64-v2.0.2.exe` | Portable app for 64-bit Windows 10 and 11 |
 
 ## Install — Windows
 
-Download and run `BankSmsLedger-windows-x64-v2.0.1.exe` from Releases. It is portable and does not require installing Python. The executable is not code-signed, so Windows may show a SmartScreen warning. Download only from this repository's Releases page.
+Download and run `BankSmsLedger-windows-x64-v2.0.2.exe` from Releases. It is portable and does not require installing Python. The executable is not code-signed, so Windows may show a SmartScreen warning. Download only from this repository's Releases page.
 
 The desktop app can import pasted transaction SMS text, Excel files and PDF statements. It does not read your phone's inbox. Your database and logs are stored under `%LOCALAPPDATA%\BankSmsLedger\`, separate from the executable, so replacing the executable keeps your data.
+
+Windows arranges Persian text itself, so the desktop window, its menus, its message boxes and its PDFs render Persian the way the rest of Windows does. Linux keeps Tk's own shaping.
 
 To build the portable executable from source on Windows, use Python 3.12 x64 and run these commands from the repository root:
 
@@ -61,7 +64,7 @@ Requirements: Python 3.10+, Tkinter (`python3-tk` on Debian/Ubuntu), and the pac
 ### From the release tarball
 
 ```bash
-tar -xzf BankSmsLedger-linux-v2.0.1.tar.gz
+tar -xzf BankSmsLedger-linux-v2.0.2.tar.gz
 cd linux
 python3 -m venv .venv
 source .venv/bin/activate
@@ -112,7 +115,7 @@ gradle :app:assembleDebug --no-daemon
 With [Waydroid](https://waydroid.org/) installed, enable Android on your desktop and install the APK:
 
 ```bash
-waydroid app install BankSmsLedger-v2.0.1.apk
+waydroid app install BankSmsLedger-v2.0.2.apk
 waydroid app launch com.bankledger.app
 ```
 

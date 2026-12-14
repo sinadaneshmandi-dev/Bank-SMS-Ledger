@@ -34,12 +34,12 @@ def savings_report(txs):
         ["میانگین هزینه ماهانه", figures.average_expense],
         ["حاشیه امن (۱۵٪ درآمد)", figures.buffer],
         ["پیشنهاد پس‌انداز ماهانه", figures.suggested],
-        [figures.note, ""],
     ]
     return Report(
         "برآورد پس‌انداز (تومان)", ["شرح", "مبلغ"], rows,
         pie=analysis.category_totals(txs, analysis.current_month(), EXPENSE),
         bars=[tuple(row) for row in analysis.monthly_totals(txs)[-6:]],
+        note=figures.note,
     )
 
 
